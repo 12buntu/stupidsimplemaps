@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Garmin Connect"
+     xmlns="http://www.topografix.com/GPX/1/1"
+     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+     xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"
+     xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">
+  <metadata>
+    <name>Linville Gorge Loop</name>
+    <link href="https://example.com/trip"><text>Trip page</text></link>
+    <time>2026-10-03T12:00:00Z</time>
+  </metadata>
+  <wpt lat="35.9497" lon="-81.9273">
+    <ele>1050.5</ele>
+    <time>2026-10-03T13:00:00Z</time>
+    <name>Camp 1</name>
+    <desc><![CDATA[Flat site <near> creek & spring]]></desc>
+    <sym>Campground</sym>
+    <sat>9</sat>
+    <hdop>1.2</hdop>
+  </wpt>
+  <wpt lat="200" lon="-81.9">
+    <name>Bad waypoint</name>
+  </wpt>
+  <trk>
+    <name>Day 1</name>
+    <type>hiking</type>
+    <trkseg>
+      <trkpt lat="35.9500" lon="-81.9300">
+        <ele>1000</ele>
+        <time>2026-10-03T14:00:00Z</time>
+        <extensions>
+          <gpxtpx:TrackPointExtension><gpxtpx:hr>121</gpxtpx:hr></gpxtpx:TrackPointExtension>
+        </extensions>
+      </trkpt>
+      <trkpt lat="35.9510" lon="-81.9310">
+        <ele>1010.25</ele>
+        <time>2026-10-03T14:01:00Z</time>
+      </trkpt>
+      <trkpt lat="abc" lon="-81.9320"><ele>1</ele></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="35.9600" lon="-81.9400"><ele>1100</ele><time>2026-10-03T15:00:00Z</time></trkpt>
+      <trkpt lat="35.9610" lon="-81.9410"/>
+    </trkseg>
+    <trkseg></trkseg>
+  </trk>
+</gpx>

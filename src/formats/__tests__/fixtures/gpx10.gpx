@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<gpx version="1.0" creator="OldTool" xmlns="http://www.topografix.com/GPX/1/0">
+  <name>Old Format Trip</name>
+  <desc>A GPX 1.0 file</desc>
+  <url>https://example.com/old</url>
+  <urlname>Old page</urlname>
+  <time>2020-06-01T00:00:00Z</time>
+  <rte>
+    <name>Planned</name>
+    <number>3</number>
+    <rtept lat="36.1" lon="-82.1"><name>Start</name></rtept>
+    <rtept lat="36.2" lon="-82.2"><ele>1500</ele><name>Summit</name></rtept>
+  </rte>
+  <trk>
+    <trkseg><trkpt lat="36.1" lon="-82.1"><time>2020-06-01T10:00:00Z</time></trkpt></trkseg>
+  </trk>
+</gpx>

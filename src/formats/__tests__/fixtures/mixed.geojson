@@ -1,0 +1,18 @@
+{
+  "type": "FeatureCollection",
+  "name": "Mixed Export",
+  "features": [
+    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [-81.9, 35.9, 1200] },
+      "properties": { "title": "Water source", "marker-symbol": "water", "description": "Reliable in fall" } },
+    { "type": "Feature", "geometry": { "type": "LineString", "coordinates": [[-81.9, 35.9], [-81.91, 35.91, 1210]] },
+      "properties": { "name": "Recorded", "coordTimes": ["2026-10-03T14:00:00Z", "2026-10-03T14:05:00Z"] } },
+    { "type": "Feature", "geometry": { "type": "LineString", "coordinates": [[-81.9, 35.9], [-81.95, 35.95], ["x", 1]] },
+      "properties": { "name": "Plan", "kind": "route" } },
+    { "type": "Feature", "geometry": { "type": "MultiLineString", "coordinates": [[[-82, 36], [-82.01, 36.01]], [[-82.1, 36.1], [-82.11, 36.11]]] },
+      "properties": { "name": "Two parts" } },
+    { "type": "Feature", "geometry": { "type": "Polygon", "coordinates": [[[-82, 36], [-82.1, 36], [-82.1, 36.1], [-82, 36]]] },
+      "properties": { "name": "Wilderness boundary" } },
+    { "type": "Feature", "geometry": null, "properties": { "name": "Nothing" } },
+    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [-81.9, 95] }, "properties": {} }
+  ]
+}
