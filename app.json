@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Backcountry Nav",
-    "slug": "backcountry-nav",
+    "name": "Stupid Simple Maps",
+    "slug": "stupidsimplemaps",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

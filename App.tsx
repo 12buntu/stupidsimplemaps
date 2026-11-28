@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 export default function App() {
   return (
     <View style={styles.container}>
-      <Text>Backcountry Nav: Phase 0 placeholder</Text>
+      <Text>Stupid Simple Maps: Phase 0 placeholder</Text>
       <StatusBar style="auto" />
     </View>
   );

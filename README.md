@@ -1,4 +1,4 @@
-# Backcountry Nav
+# Stupid Simple Maps
 
 An offline-first trip guide for backpacking. Import, view, edit, and follow GPX and GeoJSON routes with waypoints and notes, on top of topographic maps you can download ahead of time. Designed around patchy or absent signal, limited battery, and use outdoors.
 

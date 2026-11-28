@@ -40,7 +40,7 @@ Docs: https://docs.expo.dev/eas/index.md
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
 
-## Project conventions (Backcountry Nav)
+## Project conventions (Stupid Simple Maps)
 
 - Read `docs/ROADMAP.md` for decisions (D1–D8) and the current phase before making architectural changes.
 - Offline-first and battery-conscious: no network at launch, no background work unless recording/following.

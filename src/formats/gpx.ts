@@ -348,7 +348,7 @@ export interface GpxWriteOptions {
 }
 
 export function writeGpx(trip: TripData, opts: GpxWriteOptions = {}): string {
-  const creator = opts.creator ?? 'Backcountry Nav';
+  const creator = opts.creator ?? 'Stupid Simple Maps';
   const out: string[] = ['<?xml version="1.0" encoding="UTF-8"?>'];
 
   const nsAttrs = Object.entries(trip.namespaces ?? {})

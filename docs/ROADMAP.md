@@ -1,6 +1,6 @@
 # Backcountry GPX/GeoJSON Navigator: Project Plan
 
-*Working name: "Backcountry Nav" (placeholder). Draft v0.3, 2026-11-28.*
+*Working name: "Stupid Simple Maps" (placeholder). Draft v0.3, 2026-11-28.*
 
 ## 0. Decision log
 
