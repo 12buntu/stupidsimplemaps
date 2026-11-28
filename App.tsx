@@ -1,20 +1,16 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+
+import MapScreen from './src/ui/MapScreen';
 
 export default function App() {
   return (
-    <View style={styles.container}>
-      <Text>Stupid Simple Maps: Phase 0 placeholder</Text>
-      <StatusBar style="auto" />
-    </View>
+    <>
+      <MapScreen />
+      <StatusBar style="light" />
+    </>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});

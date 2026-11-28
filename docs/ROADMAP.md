@@ -121,7 +121,7 @@ Whichever you choose, the Phase 0 spike (§5) tests the two riskiest pieces, bac
 
 Your goal is FOSS **and** the App Store. Two constraints follow from that:
 - **GPL vs App Store.** The App Store's usage terms add restrictions that conflict with GPLv2/v3; this is why VLC was pulled in 2011. As the sole copyright holder you can publish your own GPL code there. You cannot do so with **third-party GPL dependencies**, or with GPL contributions from other people unless you collect a CLA (contributor licence agreement).
-- **F-Droid**, the natural Android FOSS channel, rejects proprietary dependencies, including Google Play Services. `expo-location`'s Android implementation is expected to use Play Services' fused location provider (to be confirmed in Phase 0), so an F-Droid build flavour would need a plain `android.location.LocationManager` module. That is about a day of Kotlin/Java work for you.
+- **F-Droid**, the natural Android FOSS channel, rejects proprietary dependencies, including Google Play Services. `expo-location`'s Android implementation uses Play Services' fused location provider (confirmed in Phase 0), so an F-Droid build flavour would need a plain `android.location.LocationManager` module. That is about a day of Kotlin/Java work for you.
 
 | Licence | Pros | Cons |
 |---|---|---|
@@ -240,7 +240,8 @@ Estimates assume **one person working part-time (about 10 h/week) with my help w
 - Create a public GitHub repo (MPL-2.0). Ask NC State (CSC department, OIT, or a faculty member who teaches mobile dev) whether an institutional Apple Developer team exists (D8).
 - Scaffold the Expo app (TypeScript, dev client, MapLibre). Build an unsigned iOS dev client on a GitHub Actions macOS runner, sideload it with AltStore/SideStore (or install via the NC State team), and confirm live reload from your PC.
 - Do a 7-day expiry dry run: note when the sideloaded build expires and confirm the refresh works.
-- Check whether `expo-location` on Android depends on Play Services (affects the F-Droid plan in D7).
+- ~~Check whether `expo-location` on Android depends on Play Services~~ **Confirmed: it does** (`play-services-location`). The F-Droid build will need a `LocationManager`-based module (D7). MapLibre's own location engine already defaults to an F-Droid-compatible one.
+- Phase 0 test app and device test protocol: see [PHASE0_TESTING.md](PHASE0_TESTING.md).
 - Spike 1: blank app plus MapLibre map, download an offline region, open it in airplane mode on a **real iPhone**.
 - Spike 2: background GPS recording for 2 hours with the screen locked. Measure the battery drop and whether any fixes are missing.
 - Spike 3: import one messy real-world GPX export each from Gaia, CalTopo, Garmin, and Strava.
