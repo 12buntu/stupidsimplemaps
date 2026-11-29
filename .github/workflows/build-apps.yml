@@ -1,7 +1,7 @@
 # Builds installable test apps. Triggered manually (Actions tab → "Build apps" → Run workflow)
 # because macOS runner minutes are expensive on private repos.
 #
-# iOS: an UNSIGNED .ipa. Install it with AltStore or SideStore, which re-sign it with your
+# iOS: an UNSIGNED .ipa. Install it with SideStore (via iloader) or Impactor, which sign it with your
 #      free Apple ID (expires after 7 days; refresh before each trip).
 # Android: a release .apk signed with the debug key (fine for personal testing, not for Play).
 

@@ -16,13 +16,21 @@ The Phase 0 build is a deliberately plain test app. It answers three questions o
 
 > iOS builds use macOS runners, which count 10× against the free Actions minutes on a private repo (about 200 macOS minutes a month). Only build iOS when there's something new to test.
 
-### iPhone (free, no Mac): AltStore
+### iPhone (free, no Mac), from Linux: SideStore via iloader
 
-1. On your Windows PC, install **iTunes** and **iCloud** from Apple's website (not the Microsoft Store versions, which AltServer can't use), then install **AltServer** from altstore.io.
-2. Connect the iPhone by USB and trust the computer. Run AltServer and use its tray icon to **Install AltStore** onto the phone, signing in with your Apple ID.
-3. On the iPhone: **Settings → General → VPN & Device Management**, trust your Apple ID's developer profile. Turn on **Developer Mode** if iOS asks (Settings → Privacy & Security).
-4. Copy `StupidSimpleMaps-unsigned.ipa` to the phone (Files app, iCloud Drive, or AirDrop) and open it in AltStore (**My Apps → +**).
-5. **7-day limit:** AltStore re-signs apps in the background when the phone and the PC running AltServer are on the same Wi-Fi. Check the expiry date in AltStore before any trip and refresh manually if needed.
+[SideStore](https://sidestore.io) signs and refreshes sideloaded apps **on the phone itself**, so after the one-time setup you don't need the computer to renew the 7-day signature. [iloader](https://github.com/nab138/iloader) (MIT) is the Linux-friendly installer for it.
+
+1. Install `usbmuxd` from your distro's packages and make sure it's running (`systemctl status usbmuxd`).
+2. Download iloader from its [GitHub releases](https://github.com/nab138/iloader/releases) (AppImage, .deb or .rpm). Only use that page or iloader.app.
+3. Plug in the iPhone, unlock it and tap **Trust**. Open iloader, sign in with your Apple ID, and choose **Install SideStore**. iloader also places the pairing file SideStore needs.
+4. On the iPhone: **Settings → General → VPN & Device Management**, trust your developer profile. Turn on **Developer Mode** when iOS asks (Settings → Privacy & Security), which needs a restart.
+5. Open SideStore and complete its setup. It refreshes apps through a local on-device VPN app, which SideStore's setup will point you to.
+6. Copy `StupidSimpleMaps-unsigned.ipa` to the phone (Files app, or any cloud drive) and open it in SideStore (**My Apps → +**).
+7. **7-day limit:** refresh in SideStore before every trip. Refreshing needs an internet connection (to reach Apple's signing servers), so it can't be done in the backcountry. A trip longer than about 6 days is still a problem.
+
+**Simpler alternative:** [Impactor](https://github.com/khcrysalis/impactor) (formerly PlumeImpactor, also on Flathub) signs and installs an `.ipa` directly from Linux over USB. There's nothing extra on the phone, but every 7-day refresh means plugging into the computer again.
+
+Consider using a secondary Apple ID for sideloading, which is what these tools' authors recommend.
 
 ### Android
 

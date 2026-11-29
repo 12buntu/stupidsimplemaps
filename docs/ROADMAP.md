@@ -13,9 +13,9 @@
 | D5 | Backend | **Decided** | None for the MVP (files only). If sync is added later, it must be self-hostable, to fit FOSS. |
 | D6 | Audience | **Decided** | Personal/friends via TestFlight first, then a **FOSS public release** if it works well |
 | D7 | FOSS licence | **Decided** | **MPL-2.0.** No GPL dependencies; licence check in CI. |
-| D8 | iOS signing / $99 fee | **Decided (for now)** | No paid membership. First ask NC State for a seat on an institutional developer team. Otherwise use a free Apple ID and sideload (see the workflow in D1). Revisit at public release. |
+| D8 | iOS signing / $99 fee | **Decided (for now)** | No paid membership for now. Use a free Apple ID and sideload (see the workflow in D1); an institutional developer team is an option if one becomes available. Revisit at public release. |
 
-**Hardware:** no personal Mac; a library Mac is available occasionally. The plan does not depend on regular Mac access. The library Mac is only for occasional Instruments battery profiling and debugging native code.
+**Hardware:** development happens on Linux without a Mac. The plan does not depend on Mac access; occasional Mac access helps with Instruments battery profiling and debugging native code.
 
 ---
 
@@ -56,15 +56,15 @@ Each decision below lists the options, their tradeoffs, and my provisional recom
 Whichever you choose, the Phase 0 spike (§5) tests the two riskiest pieces, background GPS reliability and offline map packs, on a real phone before we commit.
 
 > **Workflow without a Mac:**
-> 1. Write code on Windows, Linux, or in this cloud session. Jest unit tests run anywhere, and most of the important logic (parsers, nav engine) lives in pure TypeScript.
+> 1. Write code on Linux or in a cloud session. Jest unit tests run anywhere, and most of the important logic (parsers, nav engine) lives in pure TypeScript.
 > 2. Build an iOS **development client** in the cloud (EAS Build, or a free GitHub Actions macOS runner since the repo will be public) and install it on your iPhone. You only rebuild when native dependencies change.
 > 3. Run `npx expo start` on your PC. The dev client on the iPhone loads the JS bundle over Wi-Fi and live-reloads on every save.
 > 4. Installing builds on the iPhone without paying $99 (D8):
->    - **Option 1: NC State institutional team.** Apple ended its free student program (the iOS Developer University Program) in May 2024. Fee waivers now go only to institutions as legal entities, for free apps. If an NC State department, lab, or course already has a waived account, being added as a team member gives you TestFlight and App Store access at no cost. Caveats: NC State owns the account and the App Store listing, and you may lose access after graduating. Apple can transfer apps between accounts, and the MPL code stays yours regardless.
->    - **Option 2: free Apple ID plus sideloading.** CI builds an unsigned `.ipa`. **AltStore** (its companion AltServer runs on Windows) or **SideStore** signs it with your free Apple ID and installs it. Limits: **builds expire after 7 days** unless refreshed, at most 3 sideloaded apps, 10 new app IDs per week, and some capabilities are unavailable (iCloud/CloudKit, push, possibly App Groups, which may block widgets and Live Activities). Background GPS, MapLibre, and files all work. **Refresh the app right before every trip; a trip longer than 7 days risks the app refusing to launch mid-trip.** Friends would each need to sideload with their own Apple ID.
+>    - **Option 1: an institutional team.** Apple ended its free student program (the iOS Developer University Program) in May 2024. Fee waivers now go only to institutions as legal entities, for free apps. Being added to an existing waived institutional team gives TestFlight and App Store access at no cost. Caveat: the institution owns the account and the App Store listing. Apple can transfer apps between accounts, and the MPL code stays yours regardless.
+>    - **Option 2: free Apple ID plus sideloading.** CI builds an unsigned `.ipa`. **SideStore** (installed once from Linux with **iloader**) or **Impactor** signs it with your free Apple ID and installs it; AltStore is the Windows/macOS equivalent. Limits: **builds expire after 7 days** unless refreshed, at most 3 sideloaded apps, 10 new app IDs per week, and some capabilities are unavailable (iCloud/CloudKit, push, possibly App Groups, which may block widgets and Live Activities). Background GPS, MapLibre, and files all work. **Refresh the app right before every trip; a trip longer than 7 days risks the app refusing to launch mid-trip.** Friends would each need to sideload with their own Apple ID.
 >    - **Option 3: pay $99 at public release.** That is the point where TestFlight and the App Store become necessary anyway.
 >    - Meanwhile, the Android build costs nothing to install, so it can be the everyday dev/test target.
-> 5. Use the library Mac for Xcode Instruments battery profiling, the iOS simulator's GPX playback, and debugging native-module crashes.
+> 5. With occasional Mac access: Xcode Instruments battery profiling, the iOS simulator's GPX playback, and debugging native-module crashes.
 >
 > Android is easier: an emulator or a phone over USB from any OS, and you already know the Android toolchain.
 
@@ -237,8 +237,8 @@ Your goal is FOSS **and** the App Store. Two constraints follow from that:
 Estimates assume **one person working part-time (about 10 h/week) with my help writing code**. Treat them as rough; Phases 0 and 4 carry the most uncertainty.
 
 ### Phase 0: Setup and risk spikes (1–2 weeks)
-- Create a public GitHub repo (MPL-2.0). Ask NC State (CSC department, OIT, or a faculty member who teaches mobile dev) whether an institutional Apple Developer team exists (D8).
-- Scaffold the Expo app (TypeScript, dev client, MapLibre). Build an unsigned iOS dev client on a GitHub Actions macOS runner, sideload it with AltStore/SideStore (or install via the NC State team), and confirm live reload from your PC.
+- Create a public GitHub repo (MPL-2.0).
+- Scaffold the Expo app (TypeScript, dev client, MapLibre). Build an unsigned iOS dev client on a GitHub Actions macOS runner, sideload it with SideStore or Impactor, and confirm live reload from your PC.
 - Do a 7-day expiry dry run: note when the sideloaded build expires and confirm the refresh works.
 - ~~Check whether `expo-location` on Android depends on Play Services~~ **Confirmed: it does** (`play-services-location`). The F-Droid build will need a `LocationManager`-based module (D7). MapLibre's own location engine already defaults to an F-Droid-compatible one.
 - Phase 0 test app and device test protocol: see [PHASE0_TESTING.md](PHASE0_TESTING.md).
@@ -342,8 +342,8 @@ Estimates assume **one person working part-time (about 10 h/week) with my help w
 | Topo pipeline scope creep | High | Limit to US, one style, and fixed zoom ranges; Protomaps builds as a shortcut |
 | GPX format variance breaks import | Medium | Fixture corpus from day one; tolerant parser that keeps the original file |
 | Battery worse than commercial apps | Medium | Measure from Phase 0; treat any regression as a bug |
-| No Mac → slow iOS iteration | Medium | Dev client plus live reload (rebuild only on native changes); most logic tested in Jest on any OS; library Mac for native debugging; batch native-module work into fewer builds |
-| Native-module crash on iOS that can only be debugged in Xcode | Medium | Keep native modules small and thin; reproduce on Android first where possible; schedule library-Mac sessions |
+| No Mac → slow iOS iteration | Medium | Dev client plus live reload (rebuild only on native changes); most logic tested in Jest on any OS; occasional Mac access for native debugging; batch native-module work into fewer builds |
+| Native-module crash on iOS that can only be debugged in Xcode | Medium | Keep native modules small and thin; reproduce on Android first where possible; batch native debugging into occasional Mac sessions |
 
 ---
 
