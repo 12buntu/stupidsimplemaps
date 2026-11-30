@@ -1,20 +1,27 @@
 # Phase 0 device testing
 
-The Phase 0 build is a deliberately plain test app. It answers three questions on a real phone before we build on top of them:
+The Phase 0 build is a deliberately plain test app. It answers four questions on a real phone before we build on top of them:
 
 1. **Offline maps:** Can we download an area of USGS topo map and use it in airplane mode?
 2. **Background GPS:** Does recording keep going with the screen locked, and what does it cost in battery per hour?
 3. **Import:** Do real GPX/GeoJSON files from other apps import and display correctly?
+4. **Navigation panel:** Do the elevation profile, position dot and time estimates make sense on a real route?
 
 ## Getting the app onto your phone
 
-### Build it
+### Download the latest build
+
+The newest successful build is always here (no sign-in needed; open these links on the phone itself):
+
+- iPhone: https://github.com/12buntu/stupidsimplemaps/releases/download/test-latest/StupidSimpleMaps-unsigned.ipa
+- Android: https://github.com/12buntu/stupidsimplemaps/releases/download/test-latest/StupidSimpleMaps.apk
+
+The release page, with the commit each build came from: https://github.com/12buntu/stupidsimplemaps/releases/tag/test-latest
+
+### Make a new build
 
 1. On GitHub: **Actions → Build apps → Run workflow**, then choose `ios`, `android`, or `both`.
-2. Wait for it to finish. Expect roughly 20–40 min for iOS and about 15 min for Android.
-3. Open the finished run and download the artifact (`ios-unsigned-ipa` or `android-apk`). It arrives as a .zip; unzip it to get the `.ipa` / `.apk`.
-
-> iOS builds use macOS runners, which count 10× against the free Actions minutes on a private repo (about 200 macOS minutes a month). Only build iOS when there's something new to test.
+2. Wait for it to finish (about 10 min each). Successful builds replace the files at the links above.
 
 ### iPhone (free, no Mac), from Linux: SideStore via iloader
 
@@ -68,9 +75,21 @@ Run it the same way each time so the results are comparable:
 2. Use **Import** to open each one. It should display routes (blue dashed), tracks (pink), and waypoints (orange). Tap a waypoint to see its name and notes.
 3. Note any warnings or failures. **Send me the files that misbehave** (strip anything private), and they'll become test fixtures.
 
+## Test 4: Navigation panel and time estimates
+
+1. Import a route or track **with elevations** (most GPS-recorded tracks have them; for planned routes, CalTopo and Gaia exports usually do).
+2. The panel at the bottom shows the path's name, distance left (or total, if you aren't on it), climb, and estimated time. Tap it to expand the elevation profile.
+3. Drag along the profile. An orange marker follows on both the profile and the map, and the readout shows distance, climb/descent and estimated time from you (or from the start, if you're more than 200 m / 650 ft off the path).
+4. Walk part of the route. The blue dot on the profile should track your position, and "left" should count down.
+5. If the trip has several routes/tracks, tap another line on the map and choose **Navigate this**.
+6. In **Settings** (from the panel, or More → Settings), switch between Naismith, Naismith + Langmuir and Tobler, and adjust pace factor and breaks. The estimates update immediately.
+
+**Record:** after a hike, compare each model's estimate with your actual time (from the recording's Stats). That tells us which model and pace factor fit you, and is the data for a future "calibrate from my hikes" feature.
+
 ## Known limitations of this build
 
 - The screen isn't zoomed to an imported trip automatically; pan to it yourself.
-- No route following, no elevation profile, no waypoint editing. Those come in Phases 1–3.
+- The profile uses elevations from the file only. Files without them get no profile or time estimate until DEM elevation data arrives (Phase 4).
+- No off-route alerts, no waypoint editing. Those come in Phases 2–3.
 - USGS tiles cover the US only, and their servers can be slow.
 - The `.ipa` contains the development menu library (`expo-dev-client`), but Release builds behave like a normal app.

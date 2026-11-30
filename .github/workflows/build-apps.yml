@@ -1,5 +1,8 @@
-# Builds installable test apps. Triggered manually (Actions tab → "Build apps" → Run workflow)
-# because macOS runner minutes are expensive on private repos.
+# Builds installable test apps. Triggered manually (Actions tab → "Build apps" → Run workflow).
+# Successful builds are published to the rolling "test-latest" pre-release, so the newest
+# build is always at a stable public URL:
+#   https://github.com/12buntu/stupidsimplemaps/releases/download/test-latest/StupidSimpleMaps-unsigned.ipa
+#   https://github.com/12buntu/stupidsimplemaps/releases/download/test-latest/StupidSimpleMaps.apk
 #
 # iOS: an UNSIGNED .ipa. Install it with SideStore (via iloader) or Impactor, which sign it with your
 #      free Apple ID (expires after 7 days; refresh before each trip).
@@ -19,6 +22,9 @@ on:
 concurrency:
   group: build-apps-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   ios:
@@ -100,3 +106,46 @@ jobs:
           name: android-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           retention-days: 14
+
+  publish:
+    needs: [ios, android]
+    # Publish whatever built successfully; skip if any requested build failed.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: test-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Collect files
+        run: |
+          mkdir -p out
+          if [ -f dist/ios-unsigned-ipa/StupidSimpleMaps-unsigned.ipa ]; then
+            cp dist/ios-unsigned-ipa/StupidSimpleMaps-unsigned.ipa out/
+          fi
+          if [ -f dist/android-apk/app-release.apk ]; then
+            cp dist/android-apk/app-release.apk out/StupidSimpleMaps.apk
+          fi
+          ls -lh out
+          test -n "$(ls -A out)"
+      - name: Create or update the test-latest pre-release
+        run: |
+          short="${GITHUB_SHA::7}"
+          notes="Automated test build from commit ${short} ($(date -u +'%Y-%m-%d %H:%M UTC')), workflow run ${GITHUB_RUN_ID}.
+
+          Not a stable release. iOS: install the unsigned .ipa with SideStore or Impactor (free Apple ID, 7-day signature). Android: install the .apk directly.
+
+          See docs/PHASE0_TESTING.md."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Move the tag to the commit that was just built.
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "Latest test build (${short})" --notes "$notes"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Latest test build (${short})" --notes "$notes"
+          fi
+          gh release upload "$TAG" out/* -R "$GITHUB_REPOSITORY" --clobber

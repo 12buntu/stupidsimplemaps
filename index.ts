@@ -2,12 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import { registerRootComponent } from 'expo';
-
-// Must be imported before registering the app so the background location task
-// is defined when the OS relaunches the app to deliver location updates.
+// Custom entry: define the background location task before the router starts,
+// so it exists when the OS relaunches the app in the background to deliver fixes.
 import './src/recording/recorder';
-
-import App from './App';
-
-registerRootComponent(App);
+import 'expo-router/entry';

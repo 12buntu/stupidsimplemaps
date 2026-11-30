@@ -36,7 +36,9 @@
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true
         }
-      ]
-    ]
+      ],
+      "expo-router"
+    ],
+    "scheme": "stupidsimplemaps"
   }
 }

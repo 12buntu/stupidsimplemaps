@@ -18,15 +18,22 @@ import {
   OfflineManager,
 } from '@maplibre/maplibre-react-native';
 import { File, Paths } from 'expo-file-system';
+import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { TripData } from '../core/model';
+import { pathFromFeature, positionAt, Snap, snapToPath } from '../core/geo';
+import { Route, Track, TripData } from '../core/model';
+import { buildProfile } from '../core/profile';
 import { batteryCsv, LogRecord, recordsToTrip, summarize } from '../core/recording';
 import { Bounds, countTiles, estimateRasterBytes, formatBytes } from '../core/tiles';
 import { importTripText, toGeoJson, writeGpx } from '../formats';
 import { ensureStyleFile, USGS_MAX_ZOOM } from '../map/style';
+import { useLivePosition } from '../nav/useLivePosition';
+import { useSettings } from '../settings/store';
+import { NavPanel } from './NavPanel';
 import {
   clearLog,
   isRecording,
@@ -93,11 +100,70 @@ export default function MapScreen() {
   const [records, setRecords] = useState<LogRecord[]>([]);
   const [follow, setFollow] = useState(true);
   const [status, setStatus] = useState('');
+  const [showTools, setShowTools] = useState(false);
 
-  const tripGeo = useMemo(
-    () => (trip ? (toGeoJson(trip) as unknown as GeoJSON.FeatureCollection) : EMPTY_FC),
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const settings = useSettings();
+
+  // --- Navigation: active path, live position, profile, selection ---------
+  const lines = useMemo(
+    () => (trip?.features ?? []).filter((f): f is Route | Track => f.kind !== 'waypoint'),
     [trip],
   );
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const active =
+    lines.find((f) => f.id === activeId) ??
+    lines.find((f) => f.kind === 'route') ??
+    lines[0] ??
+    null;
+  const navPath = useMemo(() => (active ? pathFromFeature(active) : null), [active]);
+  const profile = useMemo(() => (navPath ? buildProfile(navPath) : null), [navPath]);
+  const [navExpanded, setNavExpanded] = useState(false);
+  // Selection is tied to the path it was made on, so switching paths clears it.
+  const [selection, setSelection] = useState<{ pathId: string; d: number } | null>(null);
+  const selectedD = selection && selection.pathId === active?.id ? selection.d : null;
+  const setSelectedD = useCallback(
+    (d: number | null) => setSelection(d === null || !active ? null : { pathId: active.id, d }),
+    [active],
+  );
+
+  // Snap each new fix to the path, using the previous snap as a hint so
+  // out-and-back routes stay on the leg being walked. Computed during render
+  // when inputs change (React's "adjust state on prop change" pattern).
+  const live = useLivePosition(!!navPath);
+  const [snapState, setSnapState] = useState<{
+    path: typeof navPath;
+    live: typeof live;
+    snap: Snap | null;
+  } | null>(null);
+  if (snapState?.path !== navPath || snapState?.live !== live) {
+    const hint = snapState?.path === navPath ? snapState?.snap?.segment : undefined;
+    const next = navPath && live ? snapToPath(navPath, [live.lon, live.lat], { hint }) : null;
+    setSnapState({ path: navPath, live, snap: next });
+  }
+  const snap = snapState?.path === navPath && snapState?.live === live ? snapState.snap : null;
+
+  const selectionGeo = useMemo((): GeoJSON.FeatureCollection => {
+    if (!navPath || selectedD === null) return EMPTY_FC;
+    const [lon, lat] = positionAt(navPath, selectedD);
+    return {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [lon, lat] } }],
+    };
+  }, [navPath, selectedD]);
+
+  const tripGeo = useMemo((): GeoJSON.FeatureCollection => {
+    if (!trip) return EMPTY_FC;
+    const fc = toGeoJson(trip) as unknown as GeoJSON.FeatureCollection;
+    return {
+      ...fc,
+      features: fc.features.map((f) => ({
+        ...f,
+        properties: { ...f.properties, fid: f.id, active: f.id === active?.id },
+      })),
+    };
+  }, [trip, active?.id]);
   const recordedGeo = useMemo(() => {
     const t = recordsToTrip(records, { maxAccuracyM: 50 });
     return t.features.length ? (toGeoJson(t) as unknown as GeoJSON.FeatureCollection) : EMPTY_FC;
@@ -108,14 +174,14 @@ export default function MapScreen() {
   // Sync recording state on launch, and refresh the drawn track while visible.
   useEffect(() => {
     isRecording().then(setRecording);
-    refreshLog();
-  }, [refreshLog]);
+    readLog().then(setRecords);
+  }, []);
   useEffect(() => {
     if (!recording) return;
     let timer: ReturnType<typeof setInterval> | null = setInterval(refreshLog, 15_000);
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
-        refreshLog();
+        readLog().then(setRecords);
         if (!timer) timer = setInterval(refreshLog, 15_000);
       } else if (timer) {
         clearInterval(timer); // no polling while backgrounded
@@ -137,6 +203,7 @@ export default function MapScreen() {
       if (!t.metadata.name) t.metadata.name = picked.result.name;
       saveTrip(t);
       setTrip(t);
+      setActiveId(null);
       setFollow(false);
       setStatus(
         `Imported ${format.toUpperCase()}: ${t.features.length} feature(s)` +
@@ -316,6 +383,20 @@ export default function MapScreen() {
     const p = (f.properties ?? {}) as Record<string, unknown>;
     const title = (p.name as string) || String(p.kind ?? 'Feature');
     const body = [p.desc, p.cmt, p.sym && `Symbol: ${p.sym}`].filter(Boolean).join('\n\n');
+    if ((p.kind === 'route' || p.kind === 'track') && typeof p.fid === 'string' && !p.active) {
+      const fid = p.fid;
+      Alert.alert(title, body || undefined, [
+        { text: 'Close', style: 'cancel' },
+        {
+          text: 'Navigate this',
+          onPress: () => {
+            setActiveId(fid);
+            setNavExpanded(true);
+          },
+        },
+      ]);
+      return;
+    }
     Alert.alert(title, body || undefined);
   };
 
@@ -352,14 +433,18 @@ export default function MapScreen() {
             type="line"
             filter={['==', ['get', 'kind'], 'route']}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
-            paint={{ 'line-color': '#1f5fd1', 'line-width': 4, 'line-dasharray': [2, 1] }}
+            paint={{
+              'line-color': '#1f5fd1',
+              'line-width': ['case', ['get', 'active'], 6, 3],
+              'line-dasharray': [2, 1],
+            }}
           />
           <Layer
             id="trip-track"
             type="line"
             filter={['==', ['get', 'kind'], 'track']}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
-            paint={{ 'line-color': '#c2185b', 'line-width': 4 }}
+            paint={{ 'line-color': '#c2185b', 'line-width': ['case', ['get', 'active'], 6, 3] }}
           />
           <Layer
             id="trip-waypoints"
@@ -382,41 +467,79 @@ export default function MapScreen() {
             paint={{ 'line-color': '#e53935', 'line-width': 5, 'line-opacity': 0.85 }}
           />
         </GeoJSONSource>
+
+        <GeoJSONSource id="selection" data={selectionGeo}>
+          <Layer
+            id="selection-point"
+            type="circle"
+            paint={{
+              'circle-radius': 9,
+              'circle-color': '#ff9800',
+              'circle-stroke-color': '#ffffff',
+              'circle-stroke-width': 3,
+            }}
+          />
+        </GeoJSONSource>
       </Map>
 
-      <View style={styles.panel}>
-        {!!status && (
-          <Text style={styles.status} numberOfLines={2}>
-            {status}
-          </Text>
-        )}
-        <View style={styles.row}>
-          <Button label="Import" onPress={onImport} />
-          <Button label="Download area" onPress={onDownload} />
-          <Button label="Areas" onPress={onRegions} />
-        </View>
-        <View style={styles.row}>
-          <Button
-            label={recording ? 'Stop' : 'Record'}
-            tone={recording ? 'danger' : 'primary'}
-            onPress={onRecord}
+      <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+        {active && navPath && (
+          <NavPanel
+            name={active.name ?? (active.kind === 'route' ? 'Route' : 'Track')}
+            path={navPath}
+            profile={profile}
+            snap={snap}
+            settings={settings}
+            expanded={navExpanded}
+            onToggle={() => setNavExpanded((e) => !e)}
+            selectedD={selectedD}
+            onSelect={setSelectedD}
+            onOpenSettings={() => router.push('/settings')}
           />
-          <Button label={PRESETS[preset].label.split(' (')[0]} onPress={cyclePreset} />
-          <Button label="Stats" onPress={onStats} />
-          <Button label="Export" onPress={onExport} />
-        </View>
-        <View style={styles.row}>
-          <Button label={follow ? 'Following' : 'Follow me'} onPress={() => setFollow(true)} />
-          {trip && (
-            <Button
-              label="Clear trip"
-              onPress={() => {
-                const f = new File(Paths.document, TRIP_FILE);
-                if (f.exists) f.delete();
-                setTrip(null);
-              }}
-            />
+        )}
+        <View style={styles.tools}>
+          {!!status && (
+            <Text style={styles.status} numberOfLines={2}>
+              {status}
+            </Text>
           )}
+          <View style={styles.row}>
+            <Button label="Import" onPress={onImport} />
+            <Button label={follow ? 'Following' : 'Follow me'} onPress={() => setFollow(true)} />
+            <Button label={showTools ? 'Less' : 'More'} onPress={() => setShowTools((v) => !v)} />
+          </View>
+          {showTools && (
+            <>
+              <View style={styles.row}>
+                <Button label="Download area" onPress={onDownload} />
+                <Button label="Areas" onPress={onRegions} />
+                <Button label="Settings" onPress={() => router.push('/settings')} />
+              </View>
+              <View style={styles.row}>
+                <Button
+                  label={recording ? 'Stop' : 'Record'}
+                  tone={recording ? 'danger' : 'primary'}
+                  onPress={onRecord}
+                />
+                <Button label={PRESETS[preset].label.split(' (')[0]} onPress={cyclePreset} />
+                <Button label="Stats" onPress={onStats} />
+                <Button label="Export" onPress={onExport} />
+              </View>
+              {trip && (
+                <View style={styles.row}>
+                  <Button
+                    label="Clear trip"
+                    onPress={() => {
+                      const f = new File(Paths.document, TRIP_FILE);
+                      if (f.exists) f.delete();
+                      setTrip(null);
+                    }}
+                  />
+                </View>
+              )}
+            </>
+          )}
+          {recording && !showTools && <Text style={styles.status}>● Recording</Text>}
         </View>
       </View>
     </View>
@@ -426,13 +549,8 @@ export default function MapScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#000' },
   map: { flex: 1 },
-  panel: {
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 28,
-    backgroundColor: '#111',
-    gap: 8,
-  },
+  bottom: { backgroundColor: '#111' },
+  tools: { paddingHorizontal: 10, paddingTop: 8, gap: 8 },
   status: { color: '#fff', fontSize: 15 },
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   button: {

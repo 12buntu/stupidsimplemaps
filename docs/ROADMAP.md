@@ -257,6 +257,7 @@ Estimates assume **one person working part-time (about 10 h/week) with my help w
 - **Done when:** you can import a trip at home, download it, and view it with your position in airplane mode.
 
 ### Phase 2: Navigation and recording (4–6 weeks)
+- **Done early (Nov 2026):** collapsible navigation panel with an elevation profile (resampled + smoothed), live position snapped to the path (windowed search for out-and-backs), scrub-to-select with distance/climb/time to any point, and time models (Naismith, Naismith + Langmuir, Tobler) with pace factor and breaks in Settings. Navigation moved to Expo Router.
 - Follow-route mode: distance done and remaining, next waypoint, off-route haptic alert, elevation profile with a "you are here" marker.
 - Track recording with the S7 presets, pause/resume, and an auto-save on crash or app kill.
 - Battery-saver behaviour: lower frame rate, stop rendering when backgrounded, coarser GPS when stationary.

@@ -47,4 +47,4 @@ Docs: https://docs.expo.dev/eas/index.md
 - `src/core/` and `src/formats/` are pure TypeScript: no React Native or Expo imports, fully unit-tested.
 - No GPL/LGPL/AGPL production dependencies (`npm run license-check`). New source files get the MPL-2.0 header.
 - `npx expo install` needs the Expo API for version resolution; in restricted-network sandboxes use `EXPO_OFFLINE=1 npx expo install <pkg>`.
-- Before declaring work done: `npm run typecheck && npm test && npm run license-check`.
+- Before declaring work done: `npm run typecheck && npm run lint && npm test && npm run license-check`.
