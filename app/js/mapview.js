@@ -1,0 +1,448 @@
+// The trip screen: offline map, GPS, compass, elevation profiles, time estimates, rerouting.
+
+import { PMTiles } from 'pmtiles';
+import { maplibregl, protocol } from './maplibre-setup.js';
+import mlcontour from 'maplibre-contour';
+import { BlobSource } from './pmtiles-writer.js';
+import { getFile, readJSON, tripSetting, setTripSetting } from './opfs.js';
+import { buildStyle, contourOptions } from './style.js';
+import { buildGraph, snapToGraph, route } from './graph.js';
+import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
+import { circleRing, padBbox } from './geo.js';
+import { drawProfile } from './chart.js';
+import { DemSampler } from './dem.js';
+import { personalDefaults, openSettings } from './settings.js';
+import { h, esc } from './ui.js';
+
+
+const EMPTY = { type: 'FeatureCollection', features: [] };
+
+export async function openTrip(root, id) {
+  const meta = await readJSON(id, 'meta.json');
+  const data = await readJSON(id, 'trip.json');
+  const prefs = () => ({ ...personalDefaults(), ...tripSetting(id, 'prefs', {}) });
+  document.title = meta.name;
+
+  root.innerHTML = '';
+  const shell = h(`
+    <div class="trip">
+      <div id="map"></div>
+      <div class="topbar">
+        <a class="btn round" href="#/" aria-label="All trips">‹</a>
+        <div class="title">${esc(meta.name)}</div>
+        <button class="btn round" data-act="settings" aria-label="Settings">⚙︎</button>
+      </div>
+      <div class="fabs">
+        <button class="btn round" data-act="locate" aria-label="Show my location">◎</button>
+        <button class="btn round" data-act="compass" aria-label="Compass heading">➤</button>
+        <button class="btn round" data-act="route" aria-label="Route between two points">⤳</button>
+      </div>
+      <div class="sheet hidden" id="sheet"></div>
+    </div>`);
+  root.append(shell);
+  const sheet = shell.querySelector('#sheet');
+
+  // ---- local archives --------------------------------------------------------------------
+  let basemap = null;
+  if (meta.basemap) {
+    const file = await getFile(id, meta.basemap.file);
+    const archive = new PMTiles(new BlobSource(file, `${id}/basemap`));
+    protocol.add(archive);
+    basemap = { url: `pmtiles://${id}/basemap`, attribution: meta.basemap.attribution };
+  }
+  let dem = null;
+  let contours = null;
+  let sampler = null;
+  if (meta.terrain) {
+    const file = await getFile(id, meta.terrain.file);
+    const archive = new PMTiles(new BlobSource(file, `${id}/terrain`));
+    protocol.add(archive);
+    dem = { url: `pmtiles://${id}/terrain`, maxzoom: meta.terrain.maxZoom, attribution: meta.terrain.attribution };
+    sampler = new DemSampler(archive, meta.terrain.maxZoom);
+    const demSource = new mlcontour.DemSource({
+      url: 'ssmdem://{z}/{x}/{y}',
+      encoding: 'terrarium',
+      maxzoom: meta.terrain.maxZoom,
+      minzoom: meta.terrain.minZoom,
+      sparse: true, // a neighbor outside the saved area is left out instead of failing the tile
+      worker: false,
+    });
+    demSource.manager.getTile = async (url) => {
+      const [z, x, y] = url.slice('ssmdem://'.length).split('/').map(Number);
+      const r = await archive.getZxy(z, x, y);
+      if (!r) throw Object.assign(new Error('Outside saved area'), { status: 404 });
+      return { data: new Blob([r.data], { type: 'image/png' }) };
+    };
+    demSource.setupMaplibre(maplibregl);
+    contours = { source: demSource };
+  }
+  const contourUrl = () => (contours ? contours.source.contourProtocolUrl(contourOptions(prefs().units)) : null);
+
+  const style = await buildStyle({ basemap, dem, contours: contourUrl(), units: prefs().units, bounds: meta.bbox });
+  const map = new maplibregl.Map({
+    container: shell.querySelector('#map'),
+    style,
+    bounds: meta.bbox,
+    fitBoundsOptions: { padding: 20 },
+    maxBounds: padBbox(meta.bbox, 15),
+    maxZoom: 18,
+    attributionControl: { compact: true },
+    dragRotate: true,
+  });
+  map.addControl(new maplibregl.ScaleControl({ unit: prefs().units }), 'bottom-left');
+  map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitch: false }), 'top-right');
+  await new Promise((r) => map.once('load', r));
+  window.__ssmMap = map; // handy for debugging and automated tests
+
+  // ---- trip layers -----------------------------------------------------------------------
+  const fc = data.features;
+  map.addSource('trip', { type: 'geojson', data: fc });
+  map.addSource('route', { type: 'geojson', data: EMPTY });
+  map.addSource('marks', { type: 'geojson', data: EMPTY });
+  map.addSource('me', { type: 'geojson', data: EMPTY });
+  map.addSource('hover', { type: 'geojson', data: EMPTY });
+  addArrowImage(map);
+  const add = (l) => map.addLayer(l);
+  add({ id: 'trip-area-fill', type: 'fill', source: 'trip', filter: ['==', ['get', 'kind'], 'area'], paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.12 } });
+  add({ id: 'trip-area-line', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'area'], paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-dasharray': [2, 1] } });
+  add({ id: 'trip-line-casing', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'width'], 3], 'line-opacity': 0.8 } });
+  add({ id: 'trip-line', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] } });
+  add({ id: 'trip-line-selected', type: 'line', source: 'trip', filter: ['==', ['get', 'id'], ''], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': ['+', ['get', 'width'], 3] } });
+  add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 9 } });
+  add({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': 5 } });
+  add({ id: 'trip-points', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 6, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  add({
+    id: 'trip-labels', type: 'symbol', source: 'trip', filter: ['all', ['==', ['get', 'kind'], 'point'], ['!=', ['get', 'name'], '']],
+    layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
+    paint: { 'text-color': '#222', 'text-halo-color': '#fff', 'text-halo-width': 1.5 },
+  });
+  add({ id: 'marks', type: 'circle', source: 'marks', paint: { 'circle-radius': 8, 'circle-color': ['match', ['get', 'which'], 'A', '#2e7d32', '#c62828'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
+  add({ id: 'marks-label', type: 'symbol', source: 'marks', layout: { 'text-field': ['get', 'which'], 'text-font': ['Noto Sans Medium'], 'text-size': 11, 'text-allow-overlap': true }, paint: { 'text-color': '#fff' } });
+  add({ id: 'hover', type: 'circle', source: 'hover', paint: { 'circle-radius': 6, 'circle-color': '#111', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  add({ id: 'me-accuracy', type: 'fill', source: 'me', filter: ['==', ['get', 'part'], 'accuracy'], paint: { 'fill-color': '#1e88e5', 'fill-opacity': 0.12 } });
+  add({ id: 'me-heading', type: 'symbol', source: 'me', filter: ['all', ['==', ['get', 'part'], 'dot'], ['has', 'heading']], layout: { 'icon-image': 'ssm-arrow', 'icon-rotate': ['get', 'heading'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+  add({ id: 'me-dot', type: 'circle', source: 'me', filter: ['==', ['get', 'part'], 'dot'], paint: { 'circle-radius': 7, 'circle-color': '#1e88e5', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
+
+  // ---- trail network ---------------------------------------------------------------------
+  const lines = fc.features.filter((f) => f.properties.kind === 'line');
+  const graph = buildGraph(lines.map((f) => ({ id: f.properties.id, coords: f.geometry.coordinates })));
+
+  // ---- state & sheet ---------------------------------------------------------------------
+  const state = { mode: 'browse', A: null, B: null, me: null, heading: null, follow: false, gps: false };
+  const units = () => prefs().units;
+
+  function showSheet(html) {
+    sheet.innerHTML = `<button class="sheet-close" aria-label="Close">×</button>${html}`;
+    sheet.classList.remove('hidden');
+    sheet.querySelector('.sheet-close').onclick = closeSheet;
+    placeFabs();
+  }
+  function placeFabs() {
+    const fabs = shell.querySelector('.fabs');
+    fabs.style.bottom = sheet.classList.contains('hidden') ? '' : `${sheet.offsetHeight + 12}px`;
+  }
+  function closeSheet() {
+    sheet.classList.add('hidden');
+    placeFabs();
+    map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
+    map.getSource('hover').setData(EMPTY);
+    if (state.mode === 'route') exitRoute();
+  }
+
+  function statsHtml(coords) {
+    const p = profile(coords);
+    const pr = prefs();
+    return {
+      p,
+      html: `
+      <div class="stats">
+        <div><b>${formatDistance(p.length, units())}</b><span>distance</span></div>
+        <div><b>↑ ${formatElevation(p.gain, units())}</b><span>gain</span></div>
+        <div><b>↓ ${formatElevation(p.loss, units())}</b><span>loss</span></div>
+      </div>
+      <div class="stats">
+        <div><b>${formatDuration(toblerTime(coords, pr.pace))}</b><span>Tobler${pr.pace !== 1 ? ` ×${pr.pace}` : ''}</span></div>
+        <div><b>${formatDuration(naismithTime(coords, { flatKmh: pr.flatKmh, climbMPerH: pr.climbMPerH, langmuir: pr.langmuir }))}</b><span>Naismith</span></div>
+        <div><b>${formatElevation(p.min, units())}–${formatElevation(p.max, units())}</b><span>range</span></div>
+      </div>
+      <canvas class="profile"></canvas>`,
+    };
+  }
+
+  function attachProfile(p, coords) {
+    const canvas = sheet.querySelector('canvas.profile');
+    drawProfile(canvas, p, units(), (i) => {
+      map.getSource('hover').setData(i == null ? EMPTY : { type: 'Feature', geometry: { type: 'Point', coordinates: coords[i] }, properties: {} });
+    });
+  }
+
+  function showLine(f) {
+    map.setFilter('trip-line-selected', ['==', ['get', 'id'], f.properties.id]);
+    const coords = f.geometry.coordinates;
+    const { p, html } = statsHtml(coords);
+    showSheet(`<h3>${esc(f.properties.name || 'Path')}</h3>${f.properties.description ? `<p class="desc">${esc(f.properties.description)}</p>` : ''}${html}
+      <div class="row"><button class="btn" data-x="reverse">Reverse direction</button></div>`);
+    attachProfile(p, coords);
+    sheet.querySelector('[data-x=reverse]').onclick = () => {
+      showLine({ ...f, geometry: { ...f.geometry, coordinates: coords.slice().reverse() } });
+    };
+  }
+
+  function showPoint(f) {
+    const c = f.geometry.coordinates;
+    showSheet(`<h3>${esc(f.properties.name || 'Waypoint')}</h3>
+      ${f.properties.description ? `<p class="desc">${esc(f.properties.description)}</p>` : ''}
+      <p class="muted">Elevation ${formatElevation(c[2], units())} · ${c[1].toFixed(5)}, ${c[0].toFixed(5)}</p>
+      <div class="row">
+        <button class="btn" data-x="from">Route from here</button>
+        <button class="btn" data-x="to">Route to here</button>
+        <button class="btn primary" data-x="me" ${state.me ? '' : 'disabled'}>From my location</button>
+      </div>`);
+    sheet.querySelector('[data-x=from]').onclick = () => startRoute({ A: c });
+    sheet.querySelector('[data-x=to]').onclick = () => startRoute({ B: c });
+    sheet.querySelector('[data-x=me]').onclick = () => startRoute({ A: state.me, B: c });
+  }
+
+  // ---- routing ---------------------------------------------------------------------------
+  function setMark(which, lonLat) {
+    state[which] = lonLat ? snapToGraph(graph, lonLat) : null;
+    const feats = ['A', 'B']
+      .filter((k) => state[k])
+      .map((k) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: state[k].coord }, properties: { which: k } }));
+    map.getSource('marks').setData({ type: 'FeatureCollection', features: feats });
+  }
+
+  function startRoute({ A, B } = {}) {
+    if (!graph.edges.length) {
+      showSheet('<h3>Route</h3><p>This trip has no lines to route along. Import paths from CalTopo to use routing.</p>');
+      return;
+    }
+    state.mode = 'route';
+    shell.querySelector('[data-act=route]').classList.add('on');
+    map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
+    setMark('A', A || null);
+    setMark('B', B || null);
+    updateRoute();
+  }
+
+  function exitRoute() {
+    state.mode = 'browse';
+    shell.querySelector('[data-act=route]').classList.remove('on');
+    setMark('A', null);
+    setMark('B', null);
+    map.getSource('route').setData(EMPTY);
+  }
+
+  function routeControls() {
+    return `<div class="row">
+      <button class="btn" data-x="meA" ${state.me ? '' : 'disabled'}>Start at my location</button>
+      <button class="btn" data-x="swap">Swap</button>
+      <button class="btn" data-x="clear">Clear</button>
+    </div>`;
+  }
+
+  function updateRoute() {
+    const far = (s) => (s && s.dist > 150 ? ` <span class="warn">(${formatDistance(s.dist, units())} from the nearest trail)</span>` : '');
+    if (!state.A || !state.B) {
+      map.getSource('route').setData(EMPTY);
+      showSheet(`<h3>Route on known trails</h3>
+        <p>${!state.A ? 'Tap the map to set the <b>start</b> (A).' : `Start set${far(state.A)}. Tap to set the <b>end</b> (B).`}</p>${routeControls()}`);
+    } else {
+      const r = route(graph, state.A, state.B);
+      if (!r) {
+        map.getSource('route').setData(EMPTY);
+        showSheet(`<h3>No connection</h3><p>These points are on trails that don't connect in the imported map.</p>${routeControls()}`);
+      } else {
+        map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} });
+        const { p, html } = statsHtml(r.coords);
+        showSheet(`<h3>A → B on trails</h3>${far(state.A) || far(state.B) ? `<p>${far(state.A)} ${far(state.B)}</p>` : ''}${html}${routeControls()}`);
+        attachProfile(p, r.coords);
+      }
+    }
+    const q = (s) => sheet.querySelector(s);
+    q('[data-x=meA]').onclick = () => {
+      setMark('A', state.me);
+      updateRoute();
+    };
+    q('[data-x=swap]').onclick = () => {
+      const a = state.A?.coord;
+      const b = state.B?.coord;
+      setMark('A', b || null);
+      setMark('B', a || null);
+      updateRoute();
+    };
+    q('[data-x=clear]').onclick = () => {
+      setMark('A', null);
+      setMark('B', null);
+      updateRoute();
+    };
+  }
+
+  // ---- map interaction -------------------------------------------------------------------
+  map.on('click', (e) => {
+    if (state.mode === 'route') {
+      const ll = [e.lngLat.lng, e.lngLat.lat];
+      if (!state.A) setMark('A', ll);
+      else if (!state.B) setMark('B', ll);
+      else setMark('B', ll);
+      updateRoute();
+      return;
+    }
+    const box = [
+      [e.point.x - 12, e.point.y - 12],
+      [e.point.x + 12, e.point.y + 12],
+    ];
+    const pt = map.queryRenderedFeatures(box, { layers: ['trip-points'] })[0];
+    if (pt) return showPoint(fc.features.find((f) => f.properties.id === pt.properties.id));
+    const ln = map.queryRenderedFeatures(box, { layers: ['trip-line'] })[0];
+    if (ln) return showLine(fc.features.find((f) => f.properties.id === ln.properties.id));
+    closeSheet();
+  });
+  for (const l of ['trip-points', 'trip-line']) {
+    map.on('mouseenter', l, () => (map.getCanvas().style.cursor = 'pointer'));
+    map.on('mouseleave', l, () => (map.getCanvas().style.cursor = ''));
+  }
+  map.on('dragstart', () => {
+    if (state.follow) {
+      state.follow = false;
+      shell.querySelector('[data-act=locate]').classList.remove('follow');
+    }
+  });
+
+  // ---- GPS: only while the app is on screen ----------------------------------------------
+  let watchId = null;
+  const startGps = () => {
+    if (watchId != null || !('geolocation' in navigator)) return;
+    watchId = navigator.geolocation.watchPosition(onPosition, onGpsError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  };
+  const stopGps = () => {
+    if (watchId != null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+  };
+  async function onPosition(pos) {
+    const c = [pos.coords.longitude, pos.coords.latitude];
+    const ele = sampler ? await sampler.elevation(c[0], c[1]) : null;
+    state.me = ele != null ? [...c, ele] : c;
+    state.accuracy = pos.coords.accuracy;
+    renderMe();
+    if (state.follow) map.easeTo({ center: c, duration: 500 });
+    shell.querySelector('[data-act=locate]').classList.add('on');
+  }
+  function onGpsError(err) {
+    toast(err.code === 1 ? 'Location permission denied. Enable it in Settings › Privacy › Location Services.' : 'Waiting for GPS…');
+  }
+  function renderMe() {
+    if (!state.me) return;
+    const dotProps = { part: 'dot' };
+    if (state.heading != null) dotProps.heading = state.heading;
+    map.getSource('me').setData({
+      type: 'FeatureCollection',
+      features: [
+        { type: 'Feature', geometry: { type: 'Polygon', coordinates: [circleRing(state.me, state.accuracy || 10)] }, properties: { part: 'accuracy' } },
+        { type: 'Feature', geometry: { type: 'Point', coordinates: state.me }, properties: dotProps },
+      ],
+    });
+  }
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible' && state.gps) startGps();
+    else stopGps();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  if (tripSetting(id, 'gps', false)) {
+    state.gps = true;
+    startGps();
+  }
+
+  shell.querySelector('[data-act=locate]').onclick = (ev) => {
+    state.gps = true;
+    setTripSetting(id, 'gps', true);
+    startGps();
+    state.follow = !state.follow;
+    ev.currentTarget.classList.toggle('follow', state.follow);
+    if (state.follow && state.me) map.easeTo({ center: state.me, zoom: Math.max(map.getZoom(), 14) });
+    else if (!state.me) toast('Finding your location…');
+  };
+
+  // ---- compass: permission must come from a tap on iOS -----------------------------------
+  let compassOn = false;
+  const onOrientation = (e) => {
+    let hd = null;
+    if (typeof e.webkitCompassHeading === 'number') hd = e.webkitCompassHeading;
+    else if (e.absolute && e.alpha != null) hd = (360 - e.alpha) % 360;
+    if (hd == null) return;
+    state.heading = Math.round(hd);
+    renderMe();
+  };
+  shell.querySelector('[data-act=compass]').onclick = async (ev) => {
+    const btn = ev.currentTarget;
+    if (compassOn) {
+      compassOn = false;
+      window.removeEventListener('deviceorientation', onOrientation);
+      window.removeEventListener('deviceorientationabsolute', onOrientation);
+      state.heading = null;
+      renderMe();
+      btn.classList.remove('on');
+      return;
+    }
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res !== 'granted') throw new Error('denied');
+      }
+      window.addEventListener('deviceorientation', onOrientation);
+      window.addEventListener('deviceorientationabsolute', onOrientation);
+      compassOn = true;
+      btn.classList.add('on');
+      if (!state.gps) shell.querySelector('[data-act=locate]').click();
+    } catch {
+      toast('Compass permission was not granted.');
+    }
+  };
+
+  shell.querySelector('[data-act=route]').onclick = () => {
+    if (state.mode === 'route') closeSheet();
+    else startRoute({});
+  };
+
+  shell.querySelector('[data-act=settings]').onclick = () =>
+    openSettings({
+      trip: meta,
+      prefs: prefs(),
+      onSave: (p) => {
+        setTripSetting(id, 'prefs', p);
+        location.reload();
+      },
+    });
+
+  function toast(msg) {
+    let t = document.querySelector('.toast');
+    if (!t) document.body.append((t = h('<div class="toast"></div>')));
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._timer);
+    t._timer = setTimeout(() => t.classList.remove('show'), 3500);
+  }
+
+  return () => {
+    stopGps();
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('deviceorientation', onOrientation);
+    window.removeEventListener('deviceorientationabsolute', onOrientation);
+    map.remove();
+  };
+}
+
+function addArrowImage(map) {
+  const s = 48;
+  const c = document.createElement('canvas');
+  c.width = c.height = s;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(30, 136, 229, 0.85)';
+  ctx.beginPath();
+  ctx.moveTo(s / 2, 2);
+  ctx.lineTo(s / 2 + 9, s / 2 - 4);
+  ctx.lineTo(s / 2 - 9, s / 2 - 4);
+  ctx.closePath();
+  ctx.fill();
+  map.addImage('ssm-arrow', ctx.getImageData(0, 0, s, s), { pixelRatio: 2 });
+}

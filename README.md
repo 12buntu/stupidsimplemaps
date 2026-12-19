@@ -1,38 +1,85 @@
 # Stupid Simple Maps
 
-Turn a CalTopo map into an offline hiking app for iPhone. Each trip becomes its own installable PWA, with no Xcode or paid Apple developer account.
+Offline hiking maps for iPhone, from a CalTopo map. No Xcode, no App Store, no paid Apple developer account: it's a static web app you add to your Home Screen.
 
 > Fresh start (December 2026). The earlier code lives on the [`archive`](../../tree/archive) branch.
 
-## Plan
+## How it works
 
-**Builder (online)**
-- Import GeoJSON exported from CalTopo (GPX/KML later).
-- Choose what to bundle: region bounds, zoom range, terrain, layers.
-- Export a static trip PWA.
+One static app, hosted on GitHub Pages. **Trips never touch this repo**: each trip is imported and stored on your device.
 
-**Trip PWA (offline)**
-- Map with imported routes, waypoints and live GPS position.
-- Elevation profile along any path.
-- Time estimates between two points (Tobler / Naismith, configurable pace).
-- Rerouting over the imported trail network only (shortest path on a small graph).
+1. Design your route in CalTopo, then **Export › GeoJSON**.
+2. In the app, tap **New trip** and pick the file. Adjust the margin and detail, check the size estimate.
+3. Tap **Save trip for offline use**. The app downloads only your trip's region:
+   - **Basemap** (roads, trails, water, names): vector tiles cut out of a hosted [PMTiles](https://docs.protomaps.com/pmtiles/) planet file with HTTP range requests, then written as a small local `.pmtiles` file.
+   - **Terrain**: terrarium elevation tiles ([AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)) for hillshade, contour lines and elevations.
+   - Paths and waypoints get elevations from the terrain, so profiles and time estimates work offline.
+4. Open the trip. Everything works in airplane mode.
 
-## Stack
+### Offline features
 
-- [MapLibre GL JS](https://maplibre.org/) for rendering.
-- Vector [PMTiles](https://docs.protomaps.com/pmtiles/) base map plus raster elevation PMTiles (profile, hillshade), stored in OPFS.
-- Service worker caches the app shell, sprites and glyphs.
+- Map with your CalTopo lines, waypoints and areas, plus hillshade and contours (ft or m).
+- Live GPS position with accuracy circle; compass heading (iOS asks for permission on tap). GPS runs only while the app is on screen.
+- Tap a line: distance, gain/loss, elevation profile (drag on it to see the spot on the map), time estimates.
+- **Route** (⤳): tap a start and end, or "From my location", and the app finds the fastest way over your imported lines only (Tobler time, so it avoids needless climbs). No road routing.
+- Time estimates: **Tobler** hiking function with a personal pace factor, and **Naismith** (5 km/h + 1 h per 600 m ascent, configurable, optional Langmuir descent corrections).
 
-## Hosting
+## Storage
 
-Fully static. Starts on GitHub Pages with one path per trip (`/trip-name/`), each with its own manifest scope. All storage is namespaced per trip, so moving to per-trip subdomains later is only a deploy change.
+- Each trip lives in the Origin Private File System under `trips/<trip-id>/` (`meta.json`, `trip.json`, `basemap.pmtiles`, `terrain.pmtiles`). Per-trip settings use `localStorage` keys `ssm:trip:<trip-id>:*`.
+- The app calls `navigator.storage.persist()` on launch and checks `navigator.storage.estimate()` before downloading.
+- The service worker caches only the app shell, libraries, sprites and glyphs. Map tiles are never in the HTTP cache.
+- On iOS, Safari and the installed Home Screen app have **separate** storage. Install first, then add trips inside the installed app.
 
-## Rules of the road
+## Data sources
 
-- iOS: `"display": "standalone"`, `navigator.storage.persist()` on launch, `storage.estimate()` before downloads, compass permission on a user tap, GPS only while on screen.
-- Never scrape public OSM tile servers.
-- Few dependencies.
-- Test offline in airplane mode on a real iPhone.
+Set in **Settings** (⚙︎). Defaults:
+
+| Layer | Default | Notes |
+|---|---|---|
+| Basemap | newest [Protomaps daily build](https://docs.protomaps.com/basemaps/downloads) | Protomaps discourages hotlinking the daily builds, and they're deleted after about a week. For regular use, copy a build (or a regional extract) to your own bucket, e.g. Cloudflare R2 with CORS + range requests, and paste its URL. |
+| Terrain | `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png` | Open data on AWS, CORS-enabled. A terrarium `.pmtiles` URL works too. |
+
+Map data © OpenStreetMap contributors (via Protomaps). Never point this at the public OSM tile servers.
+
+## Development
+
+```sh
+npm install
+npm test          # unit tests: geometry, trail graph routing, timing, PMTiles writer/extractor
+npm run dev       # builds dist/ and serves it at http://localhost:8080 (with Range support)
+```
+
+No bundler: the app is native ES modules with an import map. `npm run build` copies `app/` to `dist/`, vendors the libraries (MapLibre GL JS, pmtiles, maplibre-contour), generates the Protomaps basemap style, downloads sprites and Latin glyphs, renders the icons, and stamps the service worker with a version and precache list.
+
+```
+app/
+  index.html, sw.js, manifest.webmanifest, css/, icons/
+  js/main.js          routing: trip list, new trip, trip map
+  js/importer.js      GeoJSON import, area/detail picker, download into OPFS
+  js/extract.js       copy a bbox out of a remote PMTiles (merged range requests) or XYZ tiles
+  js/pmtiles-writer.js streaming PMTiles v3 writer (root + leaf directories)
+  js/opfs.js, opfs-worker.js  per-trip storage; writes via a worker's sync access handle
+  js/mapview.js       the trip screen: map, GPS, compass, profile, routing
+  js/graph.js         trail network (crossings, near-miss line ends) + fastest path
+  js/timing.js        Tobler, Naismith, gain/loss, formatting
+  js/dem.js           elevation sampling from terrarium tiles
+scripts/build.mjs, scripts/serve.mjs
+```
+
+### Deploying
+
+`.github/workflows/pages.yml` tests, builds and deploys `dist/` on every push to `main`. One-time setup: repo **Settings › Pages › Source: GitHub Actions**.
+
+### Testing on an iPhone
+
+Open the Pages URL in Safari, **Share › Add to Home Screen**, open the installed app, add a trip, then turn on airplane mode and check: the app opens, the map and contours render, tapping lines shows profiles, routing works, GPS shows your position.
+
+## Later
+
+- GPX and KML import.
+- Separate Home Screen icon per trip (one manifest scope per trip; storage is already namespaced per trip).
+- Our own map designer instead of CalTopo.
 
 ## License
 

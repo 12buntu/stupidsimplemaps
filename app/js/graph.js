@@ -1,0 +1,336 @@
+// Trail network graph built from the imported lines, with shortest-path routing.
+// Pure module: no DOM, used by the app and the tests.
+
+import {
+  haversine,
+  lerpCoord,
+  makeProjector,
+  projectOnSegment,
+  segmentIntersection,
+} from './geo.js';
+import { toblerSeconds } from './timing.js';
+
+const CELL_M = 200;
+
+/**
+ * Build a routable graph.
+ * @param {Array<{id:any, coords:number[][]}>} lines coordinates as [lon, lat, ele?]
+ * @param {{endpointSnapM?:number, vertexMergeM?:number}} opts
+ *   endpointSnapM: a line end this close to another line joins it (CalTopo lines
+ *     are often drawn ending "near" a junction rather than exactly on it).
+ *   vertexMergeM: interior vertices of different lines this close are the same node.
+ */
+export function buildGraph(lines, opts = {}) {
+  const endpointSnapM = opts.endpointSnapM ?? 15;
+  const vertexMergeM = opts.vertexMergeM ?? 1;
+  lines = lines.filter((l) => l.coords && l.coords.length >= 2);
+  if (!lines.length) return emptyGraph();
+
+  let latSum = 0;
+  let latN = 0;
+  for (const l of lines) for (const c of l.coords) (latSum += c[1]), latN++;
+  const proj = makeProjector(latSum / latN);
+  const P = lines.map((l) => l.coords.map(proj.fwd));
+
+  // Spatial index of segments.
+  const grid = new Map();
+  const key = (cx, cy) => cx + ',' + cy;
+  P.forEach((pts, li) => {
+    for (let si = 0; si < pts.length - 1; si++) {
+      const a = pts[si];
+      const b = pts[si + 1];
+      const x0 = Math.floor(Math.min(a[0], b[0]) / CELL_M);
+      const x1 = Math.floor(Math.max(a[0], b[0]) / CELL_M);
+      const y0 = Math.floor(Math.min(a[1], b[1]) / CELL_M);
+      const y1 = Math.floor(Math.max(a[1], b[1]) / CELL_M);
+      for (let cx = x0; cx <= x1; cx++)
+        for (let cy = y0; cy <= y1; cy++) {
+          const k = key(cx, cy);
+          if (!grid.has(k)) grid.set(k, []);
+          grid.get(k).push([li, si]);
+        }
+    }
+  });
+
+  // Split points per line: Map line -> array of {si, t}.
+  const splits = lines.map(() => []);
+  const addSplit = (li, si, t) => {
+    const n = P[li].length - 1;
+    if (t <= 1e-9) splits[li].push({ si, t: 0 });
+    else if (t >= 1 - 1e-9) splits[li].push({ si: Math.min(si + 1, n), t: 0 });
+    else splits[li].push({ si, t });
+  };
+
+  // 1. Crossings between segments.
+  const seen = new Set();
+  for (const cell of grid.values()) {
+    for (let i = 0; i < cell.length; i++)
+      for (let j = i + 1; j < cell.length; j++) {
+        const [la, sa] = cell[i];
+        const [lb, sb] = cell[j];
+        if (la === lb && Math.abs(sa - sb) <= 1) continue;
+        const pk = la < lb || (la === lb && sa < sb) ? `${la}:${sa}|${lb}:${sb}` : `${lb}:${sb}|${la}:${sa}`;
+        if (seen.has(pk)) continue;
+        seen.add(pk);
+        const hit = segmentIntersection(P[la][sa], P[la][sa + 1], P[lb][sb], P[lb][sb + 1]);
+        if (hit) {
+          addSplit(la, sa, hit.t);
+          addSplit(lb, sb, hit.u);
+        }
+      }
+  }
+
+  // 2. Line ends that stop short of (or overshoot onto) another line.
+  const nearestSegment = (p, maxD, skip) => {
+    const cx = Math.floor(p[0] / CELL_M);
+    const cy = Math.floor(p[1] / CELL_M);
+    let best = null;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) {
+        const cell = grid.get(key(cx + dx, cy + dy));
+        if (!cell) continue;
+        for (const [li, si] of cell) {
+          if (skip(li, si)) continue;
+          const r = projectOnSegment(p, P[li][si], P[li][si + 1]);
+          if (r.d2 <= maxD * maxD && (!best || r.d2 < best.d2)) best = { li, si, t: r.t, d2: r.d2 };
+        }
+      }
+    return best;
+  };
+  const extraEdges = []; // [lineA, vertexA, lineB, {si,t}] connectors for snapped ends
+  P.forEach((pts, li) => {
+    for (const end of [0, pts.length - 1]) {
+      const p = pts[end];
+      const best = nearestSegment(p, endpointSnapM, (l2, s2) =>
+        l2 === li && (end === 0 ? s2 <= 1 : s2 >= pts.length - 3),
+      );
+      if (best) {
+        addSplit(best.li, best.si, best.t);
+        extraEdges.push({ li, vi: end, to: { li: best.li, si: best.si, t: best.t } });
+      }
+    }
+  });
+
+  // 3. Expand each line's vertex list with its split points.
+  const expanded = lines.map((l, li) => {
+    const bySeg = new Map();
+    for (const s of splits[li]) {
+      if (s.t === 0) continue; // falls on an existing vertex
+      if (!bySeg.has(s.si)) bySeg.set(s.si, []);
+      bySeg.get(s.si).push(s.t);
+    }
+    const out = [];
+    const c = l.coords;
+    for (let i = 0; i < c.length; i++) {
+      out.push({ c: c[i], key: `${li}:${i}:0` });
+      const ts = bySeg.get(i);
+      if (ts && i < c.length - 1) {
+        [...new Set(ts)].sort((a, b) => a - b).forEach((t) => {
+          out.push({ c: lerpCoord(c[i], c[i + 1], t), key: `${li}:${i}:${t}` });
+        });
+      }
+    }
+    return out;
+  });
+
+  // 4. Nodes: identical/near-identical positions on different lines merge.
+  const nodes = [];
+  const nodeGrid = new Map();
+  const mergeCell = Math.max(vertexMergeM, 0.01);
+  const nodeAt = (coord, li) => {
+    const p = proj.fwd(coord);
+    const cx = Math.floor(p[0] / mergeCell);
+    const cy = Math.floor(p[1] / mergeCell);
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) {
+        const arr = nodeGrid.get(key(cx + dx, cy + dy));
+        if (!arr) continue;
+        for (const id of arr) {
+          const n = nodes[id];
+          if (n.line === li && !n.shared) continue;
+          const q = n.p;
+          if ((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 <= vertexMergeM * vertexMergeM) {
+            if (n.line !== li) n.shared = true;
+            return id;
+          }
+        }
+      }
+    const id = nodes.length;
+    nodes.push({ c: coord, p, line: li, shared: false });
+    const k = key(cx, cy);
+    if (!nodeGrid.has(k)) nodeGrid.set(k, []);
+    nodeGrid.get(k).push(id);
+    return id;
+  };
+
+  const edges = [];
+  const adj = [];
+  const addEdge = (u, v, line) => {
+    if (u === v) return;
+    const len = haversine(nodes[u].c, nodes[v].c);
+    const id = edges.length;
+    edges.push({ u, v, len, line });
+    (adj[u] ||= []).push(id);
+    (adj[v] ||= []).push(id);
+  };
+
+  const vertexNode = new Map(); // `${li}:${i}:${t}` -> node id
+  expanded.forEach((verts, li) => {
+    let prev = -1;
+    for (const vx of verts) {
+      const id = nodeAt(vx.c, li);
+      vertexNode.set(vx.key, id);
+      if (prev >= 0) addEdge(prev, id, lines[li].id);
+      prev = id;
+    }
+  });
+  // Connect snapped line ends to the split point they snapped to.
+  for (const e of extraEdges) {
+    const a = vertexNode.get(`${e.li}:${e.vi}:0`);
+    const tk = e.to.t <= 1e-9 ? `${e.to.li}:${e.to.si}:0` : e.to.t >= 1 - 1e-9 ? `${e.to.li}:${e.to.si + 1}:0` : `${e.to.li}:${e.to.si}:${e.to.t}`;
+    const b = vertexNode.get(tk);
+    if (a !== undefined && b !== undefined) addEdge(a, b, null);
+  }
+
+  for (let i = 0; i < nodes.length; i++) adj[i] ||= [];
+  return { nodes: nodes.map((n) => ({ c: n.c })), edges, adj, proj };
+}
+
+function emptyGraph() {
+  return { nodes: [], edges: [], adj: [], proj: makeProjector(0) };
+}
+
+/** Nearest point on the network to [lon, lat]. Returns {edge, t, coord, dist} or null. */
+export function snapToGraph(g, lonLat) {
+  if (!g.edges.length) return null;
+  const p = g.proj.fwd(lonLat);
+  let best = null;
+  for (let i = 0; i < g.edges.length; i++) {
+    const e = g.edges[i];
+    const r = projectOnSegment(p, g.proj.fwd(g.nodes[e.u].c), g.proj.fwd(g.nodes[e.v].c));
+    if (!best || r.d2 < best.d2) best = { edge: i, t: r.t, d2: r.d2 };
+  }
+  const e = g.edges[best.edge];
+  const coord = lerpCoord(g.nodes[e.u].c, g.nodes[e.v].c, best.t);
+  return { edge: best.edge, t: best.t, coord, dist: Math.sqrt(best.d2) };
+}
+
+// Cost of walking from coordinate a to b (seconds, Tobler, direction-aware).
+function cost(a, b, len) {
+  return toblerSeconds(len, (b[2] ?? 0) - (a[2] ?? 0));
+}
+
+/**
+ * Fastest path (Tobler hiking time) between two snapped points.
+ * Returns {coords, length, seconds} or null if they are not connected.
+ */
+export function route(g, A, B) {
+  const N = g.nodes.length;
+  const dist = new Float64Array(N).fill(Infinity);
+  const prev = new Int32Array(N).fill(-1);
+  const heap = new MinHeap();
+
+  const eA = g.edges[A.edge];
+  const eB = g.edges[B.edge];
+  const cu = g.nodes[eA.u].c;
+  const cv = g.nodes[eA.v].c;
+  const seed = (n, c) => {
+    if (c < dist[n]) {
+      dist[n] = c;
+      prev[n] = -2; // reached directly from A
+      heap.push(n, c);
+    }
+  };
+  seed(eA.u, cost(A.coord, cu, A.t * eA.len));
+  seed(eA.v, cost(A.coord, cv, (1 - A.t) * eA.len));
+
+  const targets = new Set([eB.u, eB.v]);
+  let found = 0;
+  while (heap.size) {
+    const [n, d] = heap.pop();
+    if (d > dist[n]) continue;
+    if (targets.has(n) && ++found === 2) break;
+    for (const ei of g.adj[n]) {
+      const e = g.edges[ei];
+      const m = e.u === n ? e.v : e.u;
+      const nd = d + cost(g.nodes[n].c, g.nodes[m].c, e.len);
+      if (nd < dist[m]) {
+        dist[m] = nd;
+        prev[m] = n;
+        heap.push(m, nd);
+      }
+    }
+  }
+
+  const bu = g.nodes[eB.u].c;
+  const bv = g.nodes[eB.v].c;
+  let best = { s: Infinity, via: -1 };
+  const viaU = dist[eB.u] + cost(bu, B.coord, B.t * eB.len);
+  const viaV = dist[eB.v] + cost(bv, B.coord, (1 - B.t) * eB.len);
+  if (viaU < best.s) best = { s: viaU, via: eB.u };
+  if (viaV < best.s) best = { s: viaV, via: eB.v };
+  if (A.edge === B.edge) {
+    const direct = cost(A.coord, B.coord, Math.abs(A.t - B.t) * eA.len);
+    if (direct <= best.s) best = { s: direct, via: -2 };
+  }
+  if (!isFinite(best.s)) return null;
+
+  const coords = [A.coord];
+  if (best.via >= 0) {
+    const chain = [];
+    for (let n = best.via; n >= 0; n = prev[n]) chain.push(n);
+    chain.reverse().forEach((n) => coords.push(g.nodes[n].c));
+  }
+  coords.push(B.coord);
+  let length = 0;
+  for (let i = 1; i < coords.length; i++) length += haversine(coords[i - 1], coords[i]);
+  return { coords, length, seconds: best.s };
+}
+
+class MinHeap {
+  constructor() {
+    this.k = [];
+    this.v = [];
+  }
+  get size() {
+    return this.k.length;
+  }
+  push(key, val) {
+    const k = this.k;
+    const v = this.v;
+    let i = k.length;
+    k.push(key);
+    v.push(val);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (v[p] <= v[i]) break;
+      [k[p], k[i]] = [k[i], k[p]];
+      [v[p], v[i]] = [v[i], v[p]];
+      i = p;
+    }
+  }
+  pop() {
+    const k = this.k;
+    const v = this.v;
+    const top = [k[0], v[0]];
+    const lk = k.pop();
+    const lv = v.pop();
+    if (k.length) {
+      k[0] = lk;
+      v[0] = lv;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < k.length && v[l] < v[m]) m = l;
+        if (r < k.length && v[r] < v[m]) m = r;
+        if (m === i) break;
+        [k[m], k[i]] = [k[i], k[m]];
+        [v[m], v[i]] = [v[i], v[m]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
