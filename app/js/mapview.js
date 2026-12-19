@@ -6,7 +6,8 @@ import mlcontour from 'maplibre-contour';
 import { BlobSource } from './pmtiles-writer.js';
 import { getFile, readJSON, tripSetting, setTripSetting } from './opfs.js';
 import { buildStyle, contourOptions } from './style.js';
-import { buildGraph, snapToGraph, routeVia, bestInsertion, viaNames } from './graph.js';
+import { buildGraph, snapToGraph, route, routeVia, bestInsertion, viaNames } from './graph.js';
+import { pacingTimer } from './timer.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
 import { circleRing, padBbox } from './geo.js';
 import { drawProfile } from './chart.js';
@@ -35,10 +36,12 @@ export async function openTrip(root, id) {
         <button class="btn round" data-act="share" aria-label="Share this trip"><svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14V2M5.5 6.5 10 2l4.5 4.5M6 10H3v10h14V10h-3"/></svg></button>
         <button class="btn round" data-act="settings" aria-label="Settings">⚙︎</button>
       </div>
+      <button class="timer-chip hidden" aria-label="Pacing timer"></button>
       <div class="fabs">
         <button class="btn round" data-act="locate" aria-label="Show my location">◎</button>
         <button class="btn round" data-act="compass" aria-label="Compass heading">➤</button>
         <button class="btn round" data-act="route" aria-label="Route between two points">⤳</button>
+        <button class="btn round" data-act="timer" aria-label="Pacing timer">⏱</button>
       </div>
       <div class="sheet hidden" id="sheet"></div>
     </div>`);
@@ -460,6 +463,7 @@ export async function openTrip(root, id) {
     state.me = ele != null ? [...c, ele] : c;
     state.accuracy = pos.coords.accuracy;
     renderMe();
+    timer.onPosition(state.me);
     if (state.follow) map.easeTo({ center: c, duration: 500 });
     shell.querySelector('[data-act=locate]').classList.add('on');
   }
@@ -534,6 +538,39 @@ export async function openTrip(root, id) {
     }
   };
 
+  // ---- pacing timer ----------------------------------------------------------------------
+  const timer = pacingTimer({
+    id,
+    chip: shell.querySelector('.timer-chip'),
+    showSheet: (html) => {
+      if (state.mode === 'route') exitRoute();
+      selectLine('');
+      showSheet(html);
+    },
+    isOpen: () => !sheet.classList.contains('hidden'),
+    getMe: () => state.me,
+    ensureGps: () => {
+      if (state.gps) return;
+      state.gps = true;
+      setTripSetting(id, 'gps', true);
+      startGps();
+    },
+    routeBetween: (a, b) => {
+      const A = snapToGraph(graph, a);
+      const B = snapToGraph(graph, b);
+      const r = A && B && route(graph, A, B);
+      return r && { length: r.length, seconds: r.seconds, far: Math.max(A.dist, B.dist) };
+    },
+    prefs,
+    setPace: (pace) => {
+      const p = { ...prefs(), pace };
+      setTripSetting(id, 'prefs', p);
+      localStorage.setItem('ssm:personal-defaults', JSON.stringify(p));
+    },
+    units,
+  });
+  shell.querySelector('[data-act=timer]').onclick = () => timer.open();
+
   shell.querySelector('[data-act=route]').onclick = () => {
     if (state.mode === 'route') closeSheet();
     else startRoute({});
@@ -565,6 +602,7 @@ export async function openTrip(root, id) {
 
   return () => {
     stopGps();
+    timer.dispose();
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('deviceorientation', onOrientation);
     window.removeEventListener('deviceorientationabsolute', onOrientation);
