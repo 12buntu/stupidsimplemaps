@@ -36,6 +36,16 @@ The share button (top bar of a trip) gives a **link that carries the trip itself
 - Opening a link shows the import screen with the sender's area and detail pre-set. In iOS Safari it also explains the handoff: Safari and the installed app keep separate trips, so **Copy trip link**, open the app, tap **Add shared trip** (reads the link from the clipboard, or paste it by hand).
 - Also: **GeoJSON file** export (full detail, elevations kept, simplestyle properties) through the share sheet or a download. It carries the same settings in an `ssm` member, so importing it under **New trip** starts from the sender's area and detail too.
 
+### Trip planner (desktop)
+
+`…/stupidsimplemaps/plan/` is a planning page for a computer, linked from the trip list. It replaces the CalTopo step for routes along mapped trails:
+
+- Click the map to add points; with **Follow trails** on, the line follows the trail layer between them (same fastest-path routing as the app, Tobler time). Off (or Shift+click), the leg goes straight, for off-trail stretches. A point more than 250 m from any trail, or trails that don't connect, also give a straight (dashed) leg.
+- Drag points to move them, click a line to insert a point, right-click or Delete to remove one, Ctrl+Z / Ctrl+Shift+Z to undo and redo. Several lines (days) and named waypoints.
+- Live distance, gain/loss, Tobler and Naismith times, and the elevation profile of the selected line.
+- **Make share link** gives the same `#/s/1.…` link the app's share button makes; **Download GeoJSON** gives the same file, plus the planner's control points (`ssm.plan`) so the planner can reopen and keep editing it. Both carry the region margin and detail to save.
+- Online only: map tiles stream from the same hosted sources the app saves trips from (basemap and trails PMTiles on R2, AWS terrain), and the trail network is read tile by tile from the hosted trail PMTiles. The planner is not in the service worker's offline cache, so it adds nothing to the phone app. The draft is kept in the browser's `localStorage`.
+
 ## Storage
 
 - Each trip lives in the Origin Private File System under `trips/<trip-id>/` (`meta.json`, `trip.json`, `basemap.pmtiles`, `terrain.pmtiles`, `trails.pmtiles`, `network.json`). Per-trip settings use `localStorage` keys `ssm:trip:<trip-id>:*`.
@@ -78,6 +88,8 @@ app/
   js/mvt.js, network.js  decode the trip's trail tiles into a routable network
   js/timing.js        Tobler, Naismith, gain/loss, formatting
   js/dem.js           elevation sampling from terrarium tiles
+  plan/index.html, js/planner.js  desktop trip planner (online)
+  js/plan-core.js     planner model: legs, undo history, export/import
 scripts/build.mjs, scripts/serve.mjs
 ```
 

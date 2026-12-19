@@ -1,0 +1,913 @@
+// Trip planner (desktop, online): draw lines that follow the trail network, add waypoints,
+// see the elevation profile and times, then hand the trip to the phone app as a share link
+// or a GeoJSON file. Tiles stream from the same hosted sources the app saves trips from;
+// nothing is stored except the draft (localStorage).
+
+import { PMTiles } from 'pmtiles';
+import mlcontour from 'maplibre-contour';
+import { maplibregl } from './maplibre-setup.js';
+import { loadConfig, appSettings, TRAILS_ATTRIBUTION } from './sources.js';
+import { isPMTilesUrl } from './extract.js';
+import { buildStyle, contourOptions } from './style.js';
+import { C, useDots } from './theme.js';
+import { DemSampler } from './dem.js';
+import { tilesInBbox, bboxOf, densify } from './geo.js';
+import { tileLines, joinPieces } from './mvt.js';
+import { TRAILS_LAYER } from './network.js';
+import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
+import { drawProfile } from './chart.js';
+import { personalDefaults } from './settings.js';
+import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, recipeToGeoJSON, SHARE_ROUTE, LONG_LINK } from './share.js';
+import * as P from './plan-core.js';
+import { h, esc } from './ui.js';
+
+const PROTOMAPS_ATTRIBUTION =
+  '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
+const DRAFT_KEY = 'ssm:plan:draft';
+const PREFS_KEY = 'ssm:plan:prefs';
+const SNAP_PX = 14; // a click this close to a drawn trail lands on it
+const DEM_ZOOM = 12; // ~30 m, the app's default terrain detail
+const MAX_TRAIL_TILES = 400; // legs longer than ~25 km are drawn straight
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const APP_URL = new URL('../', location.href).href.replace(/index\.html$/, '');
+
+// ---- data sources ------------------------------------------------------------------------
+
+async function loadRegions(url) {
+  if (!url) return [];
+  if (!/\.json(\?|#|$)/i.test(url)) return [{ id: 'custom', name: 'Basemap', bbox: null, url, trails: appSettings().trailsUrl || null }];
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`Couldn't load the basemap region list (HTTP ${res.status}).`);
+  const list = await res.json();
+  const override = appSettings().trailsUrl;
+  return list.map((r) => ({ ...r, trails: override || r.trails || null }));
+}
+
+/** Terrarium elevation from the terrain source, for profiles and trail-network costs. */
+function terrainSampler(url) {
+  const archive = isPMTilesUrl(url)
+    ? new PMTiles(url)
+    : {
+      async getZxy(z, x, y) {
+        const r = await fetch(url.replace('{z}', z).replace('{x}', x).replace('{y}', y));
+        return r.ok ? { data: await r.arrayBuffer() } : null;
+      },
+    };
+  return new DemSampler(archive, DEM_ZOOM);
+}
+
+/** Trail lines read straight from the hosted trail PMTiles, a tile at a time, cached. */
+class TrailSource {
+  constructor(url, sampler) {
+    this.archive = new PMTiles(url);
+    this.sampler = sampler;
+    this.tiles = new Map();
+    this.zoom = null;
+  }
+  async maxZoom() {
+    this.zoom ??= Math.min(14, (await this.archive.getHeader()).maxZoom);
+    return this.zoom;
+  }
+  tile(z, x, y) {
+    const k = `${x}/${y}`;
+    if (!this.tiles.has(k)) {
+      this.tiles.set(k, this.archive.getZxy(z, x, y)
+        .then(async (r) => {
+          const pieces = r ? tileLines(new Uint8Array(r.data), TRAILS_LAYER, z, x, y) : [];
+          // Elevations once per tile; the coordinates are shared by every network built from it.
+          for (const p of pieces) for (const c of p.coords) if (c.length < 3) {
+            const e = await this.sampler.elevation(c[0], c[1]);
+            if (e != null) c[2] = e;
+          }
+          return pieces;
+        })
+        .catch((e) => {
+          this.tiles.delete(k);
+          throw e;
+        }));
+    }
+    return this.tiles.get(k);
+  }
+  /** Trail lines in bbox, or null when the area is too big to load. */
+  async linesIn(bbox) {
+    const z = await this.maxZoom();
+    const list = [...tilesInBbox(bbox, z, z)];
+    if (list.length > MAX_TRAIL_TILES) return null;
+    const pieces = (await Promise.all(list.map(({ x, y }) => this.tile(z, x, y)))).flat();
+    return joinPieces(pieces).map((p, i) => ({ id: `t${p.id ?? 'x'}-${i}`, coords: p.coords }));
+  }
+}
+
+// ---- page --------------------------------------------------------------------------------
+
+export async function openPlanner(root) {
+  await loadConfig();
+  const settings = appSettings();
+  const prefs = { ...personalDefaults(), margin: 1.5, basemapZoom: 14, terrainZoom: 12, trails: true, snap: true, ...readJSON(PREFS_KEY) };
+  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+
+  let plan = draftOrEmpty();
+  const history = new P.History();
+  let mode = 'route';
+  let sel = null; // {kind:'pt', i} on the active line | {kind:'wpt', id}
+
+  root.innerHTML = '';
+  const shell = h(`
+    <div class="planner">
+      <div id="planmap"></div>
+      <aside class="plan-side">
+        <header><a class="btn small" href="${esc(APP_URL)}">‹ App</a><h2>Trip planner</h2></header>
+        <p class="status hint hidden"></p>
+        <label>Trip name <input name="tripName" type="text" maxlength="60" placeholder="Trip"></label>
+        <div class="seg" role="radiogroup" aria-label="Click adds">
+          <label><input type="radio" name="mode" value="route" checked><span>Route points</span></label>
+          <label><input type="radio" name="mode" value="waypoint"><span>Waypoints</span></label>
+        </div>
+        <label class="check"><input name="snap" type="checkbox"> Follow trails <span class="muted small">(hold Shift for the opposite)</span></label>
+        <div class="row">
+          <button class="btn small" data-x="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+          <button class="btn small" data-x="redo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+          <button class="btn small" data-x="reverse" title="Reverse the selected line">⇄ Reverse</button>
+        </div>
+
+        <section>
+          <h3>Lines</h3>
+          <ul class="plan-list lines"></ul>
+          <button class="btn small" data-x="newline">+ New line</button>
+        </section>
+
+        <section class="sum">
+          <div class="stats"></div>
+          <canvas class="profile"></canvas>
+          <p class="muted small legs-note"></p>
+        </section>
+
+        <section>
+          <h3>Waypoints</h3>
+          <ul class="plan-list wpts"></ul>
+          <p class="muted small wpts-empty">Switch to <b>Waypoints</b> and click the map to add one.</p>
+        </section>
+
+        <section class="export">
+          <h3>Send to the app</h3>
+          <div class="grid2">
+            <label>Margin <output data-o="margin"></output>
+              <input name="margin" type="range" min="0" max="10" step="0.5"></label>
+            <label>Basemap detail
+              <select name="basemapZoom"><option value="12">Low (z12)</option><option value="13">Medium (z13)</option><option value="14">High (z14)</option><option value="15">Full (z15)</option></select></label>
+            <label>Terrain detail
+              <select name="terrainZoom"><option value="10">Low (~120 m)</option><option value="11">Medium (~60 m)</option><option value="12">High (~30 m)</option><option value="13">Very high (~15 m)</option></select></label>
+            <label class="check"><input name="trails" type="checkbox"> Trails for routing</label>
+          </div>
+          <div class="row">
+            <button class="btn primary" data-x="link">Make share link</button>
+            <button class="btn" data-x="geojson">Download GeoJSON</button>
+          </div>
+          <div class="link-out hidden">
+            <input name="link" type="text" readonly>
+            <p class="muted small link-info"></p>
+            <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open" target="_blank" rel="noopener">Open in app ›</a></div>
+          </div>
+          <p class="muted small">Send the link to your phone (Messages, email, AirDrop) and open it. Safari shows the trip: tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
+        </section>
+
+        <section>
+          <h3>Open</h3>
+          <div class="row">
+            <label class="btn small file">GeoJSON file…<input type="file" accept=".json,.geojson,application/geo+json,application/json" hidden></label>
+            <button class="btn small" data-x="clear">Start over</button>
+          </div>
+          <form class="paste"><input name="paste" type="text" placeholder="…or paste a trip link and press Enter" autocomplete="off"></form>
+          <p class="error hidden open-error"></p>
+        </section>
+
+        <details class="advanced">
+          <summary>Units and pace</summary>
+          <div class="seg" role="radiogroup" aria-label="Units">
+            <label><input type="radio" name="units" value="imperial"><span>Miles / feet</span></label>
+            <label><input type="radio" name="units" value="metric"><span>Km / meters</span></label>
+          </div>
+          <label>Tobler pace factor <output data-o="pace"></output>
+            <input name="pace" type="range" min="0.5" max="1.5" step="0.05"></label>
+        </details>
+
+        <details class="advanced">
+          <summary>How to edit</summary>
+          <ul class="small help">
+            <li>Click the map to add a point to the selected line. With <b>Follow trails</b> on, the line follows mapped trails to it; off, it goes straight (off-trail).</li>
+            <li>Drag a point to move it. Click on a line to insert a point there.</li>
+            <li>Right-click a point, or select it and press <b>Delete</b>, to remove it.</li>
+            <li><b>Ctrl+Z</b> undo, <b>Ctrl+Shift+Z</b> redo, <b>W</b> waypoints, <b>R</b> route points, <b>Esc</b> deselect.</li>
+            <li>Your draft is kept in this browser until you start over.</li>
+          </ul>
+        </details>
+      </aside>
+    </div>`);
+  root.append(shell);
+  const $ = (s) => shell.querySelector(s);
+  const form = {
+    tripName: $('[name=tripName]'), snap: $('[name=snap]'), margin: $('[name=margin]'), basemapZoom: $('[name=basemapZoom]'),
+    terrainZoom: $('[name=terrainZoom]'), trails: $('[name=trails]'), pace: $('[name=pace]'),
+  };
+  form.snap.checked = prefs.snap;
+  form.margin.value = prefs.margin;
+  form.basemapZoom.value = String(prefs.basemapZoom);
+  form.terrainZoom.value = String(prefs.terrainZoom);
+  form.trails.checked = prefs.trails;
+  form.pace.value = prefs.pace;
+  shell.querySelector(`[name=units][value=${prefs.units}]`).checked = true;
+  const status = (msg) => {
+    $('.status').textContent = msg || '';
+    $('.status').classList.toggle('hidden', !msg);
+  };
+
+  // ---- sources and map ---------------------------------------------------------------------
+  const sampler = terrainSampler(settings.terrainUrl);
+  let regions = [];
+  try {
+    regions = await loadRegions(settings.basemapUrl);
+  } catch (e) {
+    status(`${e.message} The map shows terrain only and lines can't follow trails.`);
+  }
+  if (!regions.length && !$('.status').textContent) status('No basemap source is set (Settings in the app › Advanced), so the map shows terrain only and lines can’t follow trails.');
+  const draftBox = planBbox();
+  const centerOf = (b) => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  const inside = (b, c) => !b || (c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3]);
+  const region = (draftBox && regions.find((r) => inside(r.bbox, centerOf(draftBox)))) || regions[0] || null;
+  const trails = region?.trails ? new TrailSource(region.trails, sampler) : null;
+  if (region && !region.trails) status('This basemap has no trail layer, so lines are drawn straight between points.');
+
+  let demSource = null;
+  if (!isPMTilesUrl(settings.terrainUrl)) {
+    demSource = new mlcontour.DemSource({ url: settings.terrainUrl, encoding: 'terrarium', maxzoom: 13, worker: true });
+    demSource.setupMaplibre(maplibregl);
+  }
+  const contourUrl = () => demSource?.contourProtocolUrl(contourOptions(prefs.units)) ?? null;
+  const style = await buildStyle({
+    basemap: region ? { url: `pmtiles://${region.url}`, attribution: PROTOMAPS_ATTRIBUTION } : null,
+    dem: isPMTilesUrl(settings.terrainUrl) ? { url: `pmtiles://${settings.terrainUrl}`, maxzoom: 15 } : { tiles: settings.terrainUrl, maxzoom: 15, attribution: settings.terrainAttribution },
+    contours: contourUrl(),
+    units: prefs.units,
+    bounds: region?.bbox || undefined,
+    trails: trails ? { url: `pmtiles://${region.trails}`, attribution: TRAILS_ATTRIBUTION } : null,
+  });
+  const start = draftBox || region?.bbox || [-81.9, 36.1, -81.6, 36.3];
+  const map = new maplibregl.Map({
+    container: $('#planmap'),
+    style,
+    bounds: start,
+    fitBoundsOptions: { padding: 40, maxZoom: 14 },
+    maxZoom: 18,
+    attributionControl: { compact: true },
+    doubleClickZoom: false,
+    boxZoom: false, // Shift+click places an off-trail point instead
+  });
+  useDots(map);
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-left');
+  const scale = new maplibregl.ScaleControl({ unit: prefs.units });
+  map.addControl(scale, 'bottom-left');
+  const zoomHint = h('<div class="zoom-hint">Zoom in to see trails, then click to start a route</div>');
+  $('#planmap').append(zoomHint);
+  const onZoom = () => zoomHint.classList.toggle('hidden', map.getZoom() >= 12 || plan.lines.some((l) => l.pts.length));
+  map.on('zoomend', onZoom);
+  onZoom();
+  await new Promise((r) => map.once('load', r));
+  window.__ssmPlanner = { map, get plan() { return plan; }, legs: () => legCache };
+
+  map.addSource('plan-legs', { type: 'geojson', data: EMPTY });
+  map.addSource('plan-pts', { type: 'geojson', data: EMPTY });
+  map.addSource('plan-wpts', { type: 'geojson', data: EMPTY });
+  map.addSource('plan-hover', { type: 'geojson', data: EMPTY });
+  const add = (l) => map.addLayer(l);
+  const lineLayout = { 'line-cap': 'round', 'line-join': 'round' };
+  const straight = ['!=', ['get', 'kind'], 'trail'];
+  add({ id: 'plan-legs-casing', type: 'line', source: 'plan-legs', layout: lineLayout, paint: { 'line-color': ['case', ['get', 'active'], C.forest, C.parchment], 'line-width': ['case', ['get', 'active'], 8, 6], 'line-opacity': 0.85 } });
+  add({ id: 'plan-legs', type: 'line', source: 'plan-legs', filter: ['!', straight], layout: lineLayout, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'active'], 4.5, 3.5] } });
+  // Butt caps: round caps would fill the gaps between dashes.
+  add({ id: 'plan-legs-straight', type: 'line', source: 'plan-legs', filter: straight, layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'active'], 4.5, 3.5], 'line-dasharray': [2, 1.5], 'line-opacity': ['case', ['==', ['get', 'kind'], 'pending'], 0.5, 1] } });
+  add({ id: 'plan-legs-hit', type: 'line', source: 'plan-legs', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 16 } });
+  add({ id: 'plan-wpts', type: 'circle', source: 'plan-wpts', paint: { 'circle-radius': ['case', ['get', 'sel'], 9, 7], 'circle-color': '#d9381e', 'circle-stroke-color': ['case', ['get', 'sel'], C.gold, C.parchment], 'circle-stroke-width': ['case', ['get', 'sel'], 3.5, 2] } });
+  add({
+    id: 'plan-wpts-label', type: 'symbol', source: 'plan-wpts', filter: ['!=', ['get', 'name'], ''],
+    layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
+    paint: { 'text-color': C.forest, 'text-halo-color': C.parchment, 'text-halo-width': 1.5 },
+  });
+  add({
+    id: 'plan-pts', type: 'circle', source: 'plan-pts',
+    paint: {
+      'circle-radius': ['match', ['get', 'role'], 'mid', 5, 8],
+      'circle-color': ['match', ['get', 'role'], 'start', C.forest, 'end', C.ember, '#F4EFE2'],
+      'circle-stroke-color': ['case', ['get', 'sel'], C.gold, ['match', ['get', 'role'], 'mid', C.forest, C.parchment]],
+      'circle-stroke-width': ['case', ['get', 'sel'], 4, 2],
+    },
+  });
+  add({ id: 'plan-hover', type: 'circle', source: 'plan-hover', paint: { 'circle-radius': 6, 'circle-color': C.forest, 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2 } });
+
+  // ---- legs: routed in the background, cached by key ----------------------------------------
+  const legCache = new Map(); // key -> {coords, kind, reason?} once done
+  const legJobs = new Map(); // key -> Promise
+  let dragging = null;
+
+  async function computeLeg(a, b) {
+    let r = null;
+    if (b.snap && trails) {
+      const net = await trails.linesIn(P.legBbox(a.c, b.c));
+      r = net ? P.routeLeg(net, a.c, b.c) : { coords: densify([a.c, b.c], P.DENSIFY_M), kind: 'straight', reason: 'long' };
+    } else r = { coords: densify([a.c.slice(), b.c.slice()], P.DENSIFY_M), kind: 'straight' };
+    for (const c of r.coords) {
+      const e = await sampler.elevation(c[0], c[1]);
+      if (e != null) c[2] = e;
+    }
+    return r;
+  }
+  function ensureLegs() {
+    if (dragging) return;
+    for (const l of plan.lines)
+      for (const leg of P.legsOf(l)) {
+        if (legCache.has(leg.key) || legJobs.has(leg.key)) continue;
+        const job = computeLeg(leg.a, leg.b)
+          .catch((e) => {
+            console.warn('leg', e);
+            return { coords: densify([leg.a.c, leg.b.c], P.DENSIFY_M), kind: 'straight', reason: 'error' };
+          })
+          .then((r) => {
+            legCache.set(leg.key, r);
+            legJobs.delete(leg.key);
+            scheduleRender();
+            return r;
+          });
+        legJobs.set(leg.key, job);
+      }
+  }
+  const legOf = (leg) => legCache.get(leg.key) || { coords: [leg.a.c, leg.b.c], kind: 'pending' };
+  /** Full coordinates of a line, or null while a leg is still being routed. */
+  function coordsOf(line) {
+    const legs = P.legsOf(line);
+    if (!legs.length || legs.some((g) => !legCache.has(g.key))) return null;
+    return P.joinLegs(legs.map((g) => legCache.get(g.key).coords));
+  }
+  async function settled() {
+    ensureLegs();
+    while (legJobs.size) await Promise.all([...legJobs.values()]);
+  }
+
+  // ---- rendering -----------------------------------------------------------------------------
+  let raf = 0;
+  function scheduleRender() {
+    if (!raf) raf = requestAnimationFrame(() => {
+      raf = 0;
+      renderMap();
+      renderStats();
+      renderLineStats();
+    });
+  }
+  function renderMap() {
+    const legs = [];
+    for (const l of plan.lines)
+      for (const g of P.legsOf(l)) {
+        const r = legOf(g);
+        legs.push({ type: 'Feature', properties: { line: l.id, i: g.i, color: l.color, kind: r.kind, active: l.id === plan.active }, geometry: { type: 'LineString', coordinates: r.coords } });
+      }
+    map.getSource('plan-legs').setData({ type: 'FeatureCollection', features: legs });
+    const al = P.activeLine(plan);
+    const n = al?.pts.length ?? 0;
+    map.getSource('plan-pts').setData({
+      type: 'FeatureCollection',
+      features: (al?.pts || []).map((p, i) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: p.c },
+        properties: { i, role: i === 0 ? 'start' : i === n - 1 ? 'end' : 'mid', sel: sel?.kind === 'pt' && sel.i === i },
+      })),
+    });
+    map.getSource('plan-wpts').setData({
+      type: 'FeatureCollection',
+      features: plan.points.map((p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: p.c }, properties: { id: p.id, name: p.name, sel: sel?.kind === 'wpt' && sel.id === p.id } })),
+    });
+    shell.querySelector('[data-x=undo]').disabled = !history.canUndo;
+    shell.querySelector('[data-x=redo]').disabled = !history.canRedo;
+    shell.querySelector('[data-x=reverse]').disabled = !al || al.pts.length < 2;
+  }
+
+  const units = () => prefs.units;
+  function lineSummary(coords) {
+    const p = profile(coords);
+    return { p, tobler: toblerTime(coords, prefs.pace), naismith: naismithTime(coords, prefs) };
+  }
+  function renderStats() {
+    const al = P.activeLine(plan);
+    const statsEl = $('.sum .stats');
+    const canvas = $('.sum canvas');
+    const note = $('.legs-note');
+    if (!al || al.pts.length < 2) {
+      statsEl.innerHTML = '';
+      canvas.classList.add('hidden');
+      note.textContent = al ? 'Click the map to add points to this line.' : 'Click the map to start a route.';
+      return;
+    }
+    const coords = coordsOf(al);
+    if (!coords) {
+      note.textContent = 'Routing…';
+      return;
+    }
+    const s = lineSummary(coords);
+    statsEl.innerHTML = `
+      <div><b>${formatDistance(s.p.length, units())}</b><span>distance</span></div>
+      <div><b>↑ ${formatElevation(s.p.gain, units())}</b><span>gain</span></div>
+      <div><b>↓ ${formatElevation(s.p.loss, units())}</b><span>loss</span></div>
+      <div><b>${formatDuration(s.tobler)}</b><span>Tobler ×${prefs.pace}</span></div>
+      <div><b>${formatDuration(s.naismith)}</b><span>Naismith</span></div>
+      <div><b>${formatElevation(s.p.min, units())}–${formatElevation(s.p.max, units())}</b><span>range</span></div>`;
+    canvas.classList.remove('hidden');
+    drawProfile(canvas, s.p, units(), (i) => {
+      map.getSource('plan-hover').setData(i == null ? EMPTY : { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: coords[i] } });
+    });
+    const legs = P.legsOf(al).map((g) => legCache.get(g.key));
+    const off = legs.filter((r) => r.kind === 'straight').length;
+    const failed = legs.filter((r) => r.reason === 'nopath' || r.reason === 'far' || r.reason === 'long' || r.reason === 'error').length;
+    note.textContent = [
+      off ? `${off} of ${legs.length} legs off-trail (dashed).` : '',
+      failed ? `${failed} couldn’t follow trails (no trail near a point, trails don’t connect, or too long a leg) and go straight.` : '',
+    ].filter(Boolean).join(' ');
+  }
+  function renderLineStats() {
+    for (const li of shell.querySelectorAll('.lines li')) {
+      const l = plan.lines.find((x) => x.id === li.dataset.id);
+      const coords = l && l.pts.length >= 2 ? coordsOf(l) : null;
+      li.querySelector('.meta').textContent = !l || l.pts.length < 2 ? `${l?.pts.length ?? 0} point${l?.pts.length === 1 ? '' : 's'}`
+        : coords ? (({ p, tobler }) => `${formatDistance(p.length, units())} · ↑ ${formatElevation(p.gain, units())} · ${formatDuration(tobler)}`)(lineSummary(coords)) : 'routing…';
+    }
+  }
+  function renderLists() {
+    form.tripName.value = plan.name;
+    $('.lines').innerHTML = plan.lines.map((l) => `
+      <li data-id="${esc(l.id)}" class="${l.id === plan.active ? 'active' : ''}">
+        <input type="color" value="${esc(l.color)}" aria-label="Color">
+        <div class="grow"><input type="text" class="name" value="${esc(l.name)}" aria-label="Line name"><span class="meta muted small"></span></div>
+        <button class="btn small" data-x="del-line" aria-label="Delete line" title="Delete line">✕</button>
+      </li>`).join('');
+    $('.wpts').innerHTML = plan.points.map((p) => `
+      <li data-id="${esc(p.id)}" class="${sel?.kind === 'wpt' && sel.id === p.id ? 'active' : ''}">
+        <span class="dot"></span>
+        <div class="grow"><input type="text" class="name" value="${esc(p.name)}" placeholder="Name" aria-label="Waypoint name"></div>
+        <button class="btn small" data-x="del-wpt" aria-label="Delete waypoint" title="Delete waypoint">✕</button>
+      </li>`).join('');
+    $('.wpts-empty').classList.toggle('hidden', plan.points.length > 0);
+  }
+  function renderAll() {
+    renderLists();
+    renderMap();
+    renderStats();
+    renderLineStats();
+    ensureLegs();
+  }
+
+  // ---- changes -------------------------------------------------------------------------------
+  function save() {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(plan));
+    $('.link-out').classList.add('hidden'); // a link made earlier no longer matches
+  }
+  /** Every edit goes through here: undo snapshot, change, save, redraw. */
+  function commit(fn) {
+    history.push(plan);
+    fn();
+    save();
+    renderAll();
+  }
+  function restore(state) {
+    if (!state) return;
+    plan = state;
+    sel = null;
+    save();
+    renderAll();
+  }
+  const undo = () => restore(history.undo(plan));
+  const redo = () => restore(history.redo(plan));
+
+  /** Where a click at screen point `pt` lands: on a nearby drawn trail when snapping. */
+  function snapPos(point, lngLat, snap) {
+    if (!snap || !map.getLayer('trails-line')) return [lngLat.lng, lngLat.lat];
+    const feats = map.queryRenderedFeatures([[point.x - SNAP_PX, point.y - SNAP_PX], [point.x + SNAP_PX, point.y + SNAP_PX]], { layers: ['trails-line'] });
+    let best = null;
+    for (const f of feats) {
+      const g = f.geometry;
+      const parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+      for (const part of parts) {
+        const px = part.map((c) => map.project(c));
+        for (let k = 1; k < px.length; k++) {
+          const a = px[k - 1];
+          const b = px[k];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const L = dx * dx + dy * dy;
+          const t = L ? Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / L)) : 0;
+          const x = a.x + t * dx;
+          const y = a.y + t * dy;
+          const d = (x - point.x) ** 2 + (y - point.y) ** 2;
+          if (d <= SNAP_PX * SNAP_PX && (!best || d < best.d)) best = { d, x, y };
+        }
+      }
+    }
+    if (!best) return [lngLat.lng, lngLat.lat];
+    const ll = map.unproject([best.x, best.y]);
+    return [ll.lng, ll.lat];
+  }
+  const snapOn = (ev) => form.snap.checked !== !!ev?.shiftKey;
+
+  function hitTest(point) {
+    const box = [[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]];
+    const f = map.queryRenderedFeatures(box, { layers: ['plan-wpts', 'plan-pts', 'plan-legs-hit'] });
+    const w = f.find((x) => x.layer.id === 'plan-wpts');
+    if (w) return { kind: 'wpt', id: w.properties.id };
+    const p = f.find((x) => x.layer.id === 'plan-pts');
+    if (p) return { kind: 'pt', i: p.properties.i };
+    const active = f.find((x) => x.layer.id === 'plan-legs-hit' && x.properties.line === plan.active);
+    if (active) return { kind: 'leg', line: active.properties.line, i: active.properties.i };
+    const other = f.find((x) => x.layer.id === 'plan-legs-hit');
+    if (other) return { kind: 'leg', line: other.properties.line, i: other.properties.i };
+    return null;
+  }
+
+  function addWaypoint(c) {
+    const w = { id: P.newId('w'), name: '', c };
+    commit(() => plan.points.push(w));
+    sel = { kind: 'wpt', id: w.id };
+    renderLists();
+    renderMap();
+    shell.querySelector(`.wpts li[data-id="${w.id}"] input.name`)?.focus();
+  }
+  function deleteSel() {
+    if (sel?.kind === 'pt') {
+      const al = P.activeLine(plan);
+      const i = sel.i;
+      sel = null;
+      if (al && al.pts[i]) commit(() => al.pts.splice(i, 1));
+    } else if (sel?.kind === 'wpt') {
+      const id = sel.id;
+      sel = null;
+      commit(() => (plan.points = plan.points.filter((p) => p.id !== id)));
+    }
+  }
+
+  // ---- map input -----------------------------------------------------------------------------
+  map.on('click', (e) => {
+    const hit = hitTest(e.point);
+    if (hit?.kind === 'wpt') {
+      sel = { kind: 'wpt', id: hit.id };
+      renderLists();
+      renderMap();
+      return;
+    }
+    if (hit?.kind === 'pt') {
+      sel = { kind: 'pt', i: hit.i };
+      renderMap();
+      return;
+    }
+    if (hit?.kind === 'leg' && mode === 'route') {
+      if (hit.line !== plan.active) {
+        plan.active = hit.line;
+        sel = null;
+        save();
+        renderAll();
+        return;
+      }
+      // Insert a point into this leg; it keeps the leg's way of going (trail or straight).
+      const al = P.activeLine(plan);
+      const c = snapPos(e.point, e.lngLat, al.pts[hit.i].snap);
+      commit(() => al.pts.splice(hit.i, 0, P.pt(c, al.pts[hit.i].snap)));
+      sel = { kind: 'pt', i: hit.i };
+      renderMap();
+      return;
+    }
+    if (mode === 'waypoint') return addWaypoint(snapPos(e.point, e.lngLat, false).map((v) => Math.round(v * 1e6) / 1e6));
+    const snap = snapOn(e.originalEvent);
+    const c = snapPos(e.point, e.lngLat, snap);
+    commit(() => {
+      const al = P.activeLine(plan) || P.addLine(plan);
+      al.pts.push(P.pt(c, snap));
+      sel = { kind: 'pt', i: al.pts.length - 1 };
+    });
+  });
+
+  map.on('mousedown', (e) => {
+    if (e.originalEvent.button !== 0) return;
+    const hit = hitTest(e.point);
+    if (!hit || hit.kind === 'leg') return;
+    e.preventDefault(); // no map panning: this drag moves the point
+    dragging = { ...hit, before: JSON.parse(JSON.stringify(plan)), start: e.point, moved: false, shift: e.originalEvent.shiftKey };
+  });
+  map.on('mousemove', (e) => {
+    if (!dragging) {
+      const hit = hitTest(e.point);
+      map.getCanvas().style.cursor = hit ? (hit.kind === 'leg' ? 'copy' : 'move') : 'crosshair';
+      return;
+    }
+    if (!dragging.moved && Math.hypot(e.point.x - dragging.start.x, e.point.y - dragging.start.y) < 3) return;
+    dragging.moved = true;
+    if (dragging.kind === 'pt') {
+      const al = P.activeLine(plan);
+      const p = al.pts[dragging.i];
+      const ll = snapPos(e.point, e.lngLat, p.snap !== dragging.shift);
+      al.pts[dragging.i] = P.pt(ll, p.snap);
+    } else {
+      const w = plan.points.find((x) => x.id === dragging.id);
+      if (w) w.c = [e.lngLat.lng, e.lngLat.lat].map((v) => Math.round(v * 1e6) / 1e6);
+    }
+    renderMap();
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    const d = dragging;
+    dragging = null;
+    if (!d.moved) return;
+    history.push(d.before);
+    sel = d.kind === 'pt' ? { kind: 'pt', i: d.i } : { kind: 'wpt', id: d.id };
+    save();
+    renderAll();
+  };
+  map.on('mouseup', endDrag);
+  window.addEventListener('mouseup', endDrag);
+  map.on('contextmenu', (e) => {
+    const hit = hitTest(e.point);
+    if (!hit || hit.kind === 'leg') return;
+    e.preventDefault();
+    sel = hit;
+    deleteSel();
+  });
+  map.getCanvas().addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+  const typing = (el) => el && (el.tagName === 'INPUT' && !['radio', 'checkbox', 'range', 'color'].includes(el.type) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+  const onKey = (ev) => {
+    if (typing(document.activeElement)) return;
+    const mod = ev.ctrlKey || ev.metaKey;
+    const k = ev.key.toLowerCase();
+    if (mod && k === 'z') {
+      ev.preventDefault();
+      ev.shiftKey ? redo() : undo();
+    } else if (mod && k === 'y') {
+      ev.preventDefault();
+      redo();
+    } else if (!mod && (ev.key === 'Delete' || ev.key === 'Backspace') && sel) {
+      ev.preventDefault();
+      deleteSel();
+    } else if (ev.key === 'Escape') {
+      sel = null;
+      renderLists();
+      renderMap();
+    } else if (!mod && (k === 'w' || k === 'r')) setMode(k === 'w' ? 'waypoint' : 'route');
+  };
+  window.addEventListener('keydown', onKey);
+
+  function setMode(m) {
+    mode = m;
+    shell.querySelector(`[name=mode][value=${m}]`).checked = true;
+  }
+
+  // ---- side panel input ----------------------------------------------------------------------
+  shell.querySelectorAll('[name=mode]').forEach((r) => (r.onchange = () => setMode(r.value)));
+  $('[data-x=undo]').onclick = undo;
+  $('[data-x=redo]').onclick = redo;
+  $('[data-x=reverse]').onclick = () => {
+    const al = P.activeLine(plan);
+    if (!al || al.pts.length < 2) return;
+    // The way into each point moves with the leg: leg i+1 of the reversed line is leg n-1-i.
+    commit(() => {
+      const pts = al.pts;
+      const n = pts.length;
+      al.pts = pts.map((_, i) => ({ c: pts[n - 1 - i].c, snap: i === 0 ? pts[0].snap : pts[n - i].snap }));
+    });
+  };
+  $('[data-x=newline]').onclick = () => {
+    commit(() => P.addLine(plan));
+    sel = null;
+    setMode('route');
+  };
+
+  // Text fields: one undo step per edit, taken when the field gets focus.
+  let before = null;
+  shell.addEventListener('focusin', (ev) => {
+    if (ev.target.matches('input.name, [name=tripName], input[type=color]')) before = JSON.parse(JSON.stringify(plan));
+  });
+  const recordEdit = () => {
+    if (before) history.push(before);
+    before = JSON.parse(JSON.stringify(plan));
+    save();
+    renderMap();
+  };
+  form.tripName.oninput = () => (plan.name = form.tripName.value);
+  form.tripName.onchange = recordEdit;
+  for (const list of [$('.lines'), $('.wpts')]) {
+    list.addEventListener('input', (ev) => {
+      const li = ev.target.closest('li');
+      if (!li) return;
+      if (list.classList.contains('lines')) {
+        const l = plan.lines.find((x) => x.id === li.dataset.id);
+        if (ev.target.type === 'color') l.color = ev.target.value;
+        else l.name = ev.target.value;
+      } else {
+        const w = plan.points.find((x) => x.id === li.dataset.id);
+        w.name = ev.target.value;
+      }
+      renderMap();
+    });
+    list.addEventListener('change', recordEdit);
+    list.addEventListener('click', (ev) => {
+      const li = ev.target.closest('li');
+      if (!li) return;
+      const id = li.dataset.id;
+      const x = ev.target.closest('[data-x]')?.dataset.x;
+      if (x === 'del-line') {
+        commit(() => {
+          plan.lines = plan.lines.filter((l) => l.id !== id);
+          if (plan.active === id) plan.active = plan.lines.at(-1)?.id ?? null;
+        });
+        sel = null;
+      } else if (x === 'del-wpt') {
+        sel = null;
+        commit(() => (plan.points = plan.points.filter((p) => p.id !== id)));
+      } else if (list.classList.contains('lines') && plan.active !== id) {
+        plan.active = id;
+        sel = null;
+        save();
+        renderAll();
+        li.querySelector('input.name')?.focus();
+      } else if (list.classList.contains('wpts')) {
+        sel = { kind: 'wpt', id };
+        renderMap();
+        const w = plan.points.find((p) => p.id === id);
+        if (w && ev.target.tagName !== 'INPUT') map.easeTo({ center: w.c });
+      }
+    });
+  }
+
+  form.snap.onchange = () => {
+    prefs.snap = form.snap.checked;
+    savePrefs();
+  };
+  const exportPrefs = () => {
+    prefs.margin = Number(form.margin.value);
+    prefs.basemapZoom = Number(form.basemapZoom.value);
+    prefs.terrainZoom = Number(form.terrainZoom.value);
+    prefs.trails = form.trails.checked;
+    $('[data-o=margin]').textContent = `${prefs.margin} km`;
+    $('.link-out').classList.add('hidden');
+    savePrefs();
+  };
+  for (const el of [form.margin, form.basemapZoom, form.terrainZoom, form.trails]) el.addEventListener('input', exportPrefs);
+  $('[data-o=margin]').textContent = `${prefs.margin} km`;
+  $('[data-o=pace]').textContent = `×${prefs.pace}`;
+  form.pace.oninput = () => {
+    prefs.pace = Number(form.pace.value);
+    $('[data-o=pace]').textContent = `×${prefs.pace}`;
+    savePrefs();
+    scheduleRender();
+  };
+  shell.querySelectorAll('[name=units]').forEach((r) => (r.onchange = () => {
+    prefs.units = r.value;
+    savePrefs();
+    scale.setUnit(prefs.units);
+    if (demSource && map.getSource('contours')) {
+      map.getSource('contours').setTiles([contourUrl()]);
+      map.setLayoutProperty('contour-labels', 'text-field', ['concat', ['number-format', ['get', 'ele'], {}], prefs.units === 'imperial' ? "'" : ' m']);
+    }
+    scheduleRender();
+  }));
+
+  // ---- export --------------------------------------------------------------------------------
+  async function exportable() {
+    await settled();
+    const features = P.planToFeatures(plan, coordsOf);
+    if (!features.length) throw new Error('Add a line with at least two points, or a waypoint, first.');
+    for (const f of features) if (f.properties.kind === 'point') {
+      const e = await sampler.elevation(f.geometry.coordinates[0], f.geometry.coordinates[1]).catch(() => null);
+      if (e != null) f.geometry.coordinates[2] = e;
+    }
+    const meta = {
+      name: plan.name.trim() || 'Planned trip',
+      bbox: P.planRegion(features, prefs.margin),
+      basemap: { maxZoom: prefs.basemapZoom },
+      terrain: { maxZoom: prefs.terrainZoom },
+      trails: prefs.trails,
+    };
+    return { meta, features };
+  }
+  const exportError = (e) => {
+    $('.link-out').classList.remove('hidden');
+    $('[name=link]').value = '';
+    $('.link-info').textContent = e.message;
+    $('.link-out .row').classList.add('hidden');
+  };
+  $('[data-x=link]').onclick = async () => {
+    try {
+      const { meta, features } = await exportable();
+      const link = `${APP_URL}${SHARE_ROUTE}${await encodeRecipe(tripToRecipe(meta, features))}`;
+      $('.link-out').classList.remove('hidden');
+      $('.link-out .row').classList.remove('hidden');
+      $('[name=link]').value = link;
+      $('[data-x=open]').href = link;
+      $('.link-info').textContent = `${link.length.toLocaleString()} characters.${link.length > LONG_LINK ? ' Long links can get cut off by some messaging apps: send the GeoJSON file if it doesn’t open.' : ''}`;
+    } catch (e) {
+      exportError(e);
+    }
+  };
+  $('[data-x=copy]').onclick = async () => {
+    const btn = $('[data-x=copy]');
+    try {
+      await navigator.clipboard.writeText($('[name=link]').value);
+      btn.textContent = 'Copied';
+    } catch {
+      $('[name=link]').select();
+      btn.textContent = 'Press Ctrl+C';
+    }
+    setTimeout(() => (btn.textContent = 'Copy link'), 2000);
+  };
+  $('[data-x=geojson]').onclick = async () => {
+    try {
+      const { meta, features } = await exportable();
+      const fc = tripToGeoJSON(meta, features);
+      fc.ssm.plan = P.planMember(plan);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(fc)], { type: 'application/geo+json' }));
+      a.download = `${meta.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'trip'}.geojson`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } catch (e) {
+      exportError(e);
+    }
+  };
+
+  // ---- open ----------------------------------------------------------------------------------
+  const openError = (msg) => {
+    $('.open-error').textContent = msg || '';
+    $('.open-error').classList.toggle('hidden', !msg);
+  };
+  function openGeoJSON(fc) {
+    const next = P.planFromGeoJSON(fc);
+    if (!next.lines.length && !next.points.length) throw new Error('No lines or points found.');
+    openError('');
+    sel = null;
+    commit(() => (plan = next));
+    const b = planBbox();
+    if (b) map.fitBounds(b, { padding: 40, maxZoom: 15 });
+  }
+  shell.querySelector('.file input').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    try {
+      openGeoJSON(JSON.parse(await file.text()));
+    } catch (e) {
+      openError(`Couldn't open ${file.name}: ${e.message}`);
+    }
+  };
+  $('form.paste').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const payload = findPayload($('[name=paste]').value);
+    if (!payload) return openError('That isn’t a trip link. It should contain “#/s/”.');
+    try {
+      openGeoJSON(recipeToGeoJSON(await decodeRecipe(payload)));
+      $('[name=paste]').value = '';
+    } catch (e) {
+      openError(e.message);
+    }
+  };
+  $('[data-x=clear]').onclick = () => {
+    const btn = $('[data-x=clear]');
+    if (!btn.dataset.confirm) {
+      btn.dataset.confirm = '1';
+      btn.textContent = 'Click again to clear';
+      btn.classList.add('danger');
+      setTimeout(() => {
+        delete btn.dataset.confirm;
+        btn.classList.remove('danger');
+        btn.textContent = 'Start over';
+      }, 3000);
+      return;
+    }
+    sel = null;
+    commit(() => (plan = P.emptyPlan()));
+  };
+
+  function planBbox() {
+    const pts = [...plan.lines.flatMap((l) => l.pts.map((p) => p.c)), ...plan.points.map((p) => p.c)];
+    return pts.length ? bboxOf({ type: 'MultiPoint', coordinates: pts }) : null;
+  }
+
+  renderAll();
+  return () => {
+    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('mouseup', endDrag);
+    map.remove();
+  };
+}
+
+function readJSON(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function draftOrEmpty() {
+  const d = readJSON(DRAFT_KEY);
+  return Array.isArray(d.lines) && Array.isArray(d.points) ? { ...P.emptyPlan(), ...d } : P.emptyPlan();
+}

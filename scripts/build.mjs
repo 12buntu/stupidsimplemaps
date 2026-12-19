@@ -138,7 +138,9 @@ const files = (await walk(dist)).filter((f) => !f.endsWith('sw.js')).sort();
 const hash = createHash('sha256');
 for (const f of files) hash.update(f).update(await readFile(f));
 const version = hash.digest('hex').slice(0, 12);
-const precache = ['./', ...files.map((f) => './' + path.relative(dist, f).split(path.sep).map(encodeURIComponent).join('/'))];
+// The desktop trip planner is online-only: keep it out of the phone's offline cache.
+const ONLINE_ONLY = /^(plan\/|js\/plan|js\/planner|css\/plan)/;
+const precache = ['./', ...files.filter((f) => !ONLINE_ONLY.test(path.relative(dist, f).split(path.sep).join('/'))).map((f) => './' + path.relative(dist, f).split(path.sep).map(encodeURIComponent).join('/'))];
 const swPath = path.join(dist, 'sw.js');
 await writeFile(swPath, (await readFile(swPath, 'utf8'))
     .replace("'dev'; /*VERSION*/", `${JSON.stringify(version)};`)
