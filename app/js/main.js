@@ -43,7 +43,17 @@ async function renderList() {
   const page = h(`
     <div class="page">
       <header><h2>Stupid Simple Maps</h2></header>
-      ${ios && !standalone ? `<p class="hint">Install first: tap <b>Share</b> › <b>Add to Home Screen</b>. Trips saved in Safari and in the installed app are kept separately, and the installed app keeps them more reliably.</p>` : ''}
+      ${ios && !standalone ? `
+      <div class="hint install">
+        <p><b>Install the app first.</b> It works offline from your Home Screen like a normal app, no App Store needed:</p>
+        <ol>
+          <li>Tap Safari’s <b>Share</b> button (the square with an arrow; on iOS 26 it’s under <b>⋯</b> next to the address bar).</li>
+          <li>Scroll down and tap <b>Add to Home Screen</b>. Leave <b>Open as Web App</b> on, then tap <b>Add</b>.</li>
+          <li>Close Safari and open the <b>Maps</b> icon you just added to your Home Screen (not Apple Maps).</li>
+          <li>Add your trips there: <b>New trip</b> for a CalTopo file, or <b>Add shared trip</b> after copying a link someone sent you.</li>
+        </ol>
+        <p class="muted small">Why: Safari and the installed app keep separate trips, so trips you save here won’t show up in the app. The installed app also keeps them more reliably; Safari may clear a site’s data after a few weeks without a visit.</p>
+      </div>` : ''}
       <ul class="trips">
         ${trips.map((t) => `
           <li data-id="${esc(t.id)}">
