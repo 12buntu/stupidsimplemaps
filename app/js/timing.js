@@ -111,3 +111,28 @@ export function formatElevation(m, units) {
   if (m == null) return '–';
   return units === 'imperial' ? `${Math.round(m * 3.28084).toLocaleString()} ft` : `${Math.round(m).toLocaleString()} m`;
 }
+
+/**
+ * Pacing timer state is only timestamps, so it keeps counting while the app is in the background
+ * or closed: {startedAt, pausedMs, pausedAt?, endedAt?}. Returns moving time in ms (pauses excluded).
+ */
+export function timerElapsed(t, now = Date.now()) {
+  if (!t?.startedAt) return 0;
+  const end = t.endedAt ?? t.pausedAt ?? now;
+  return Math.max(0, end - t.startedAt - (t.pausedMs || 0));
+}
+
+/** Pace factor that makes Tobler's time (at factor 1) match the timed one, rounded and clamped like the settings slider. */
+export function suggestPace(toblerSecondsAt1, actualSeconds) {
+  if (!(toblerSecondsAt1 > 0) || !(actualSeconds > 0)) return null;
+  const f = toblerSecondsAt1 / actualSeconds;
+  return Math.min(1.5, Math.max(0.5, Math.round(f * 20) / 20));
+}
+
+/** "1:02:05" clock for the running timer. */
+export function formatClock(ms) {
+  const s = Math.floor(ms / 1000);
+  const mm = String(Math.floor(s / 60) % 60).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${Math.floor(s / 3600)}:${mm}:${ss}`;
+}
