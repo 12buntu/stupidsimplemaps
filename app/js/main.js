@@ -54,7 +54,7 @@ async function renderList() {
             <button class="btn small" data-x="del" aria-label="Delete">Delete</button>
           </li>`).join('')}
       </ul>
-      ${trips.length ? '' : '<p class="muted">No trips yet. Export a map from CalTopo as GeoJSON, then add it here. Everything is saved on this device and works offline.</p>'}
+      ${trips.length ? '' : `<p class="muted">No trips yet. Export a map from CalTopo as GeoJSON and tap <b>New trip</b>, or, if someone sent you a trip link, copy it and tap <b>Add shared trip</b>. Everything is saved on this device and works offline.</p>`}
       <div class="row"><a class="btn primary" href="#/new">+ New trip</a><button class="btn" data-x="paste">Add shared trip</button></div>
       <form class="paste hidden">
         <label>Paste a shared trip link <input name="link" type="text" inputmode="url" placeholder="https://…#/s/…" autocomplete="off"></label>

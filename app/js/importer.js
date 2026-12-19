@@ -41,9 +41,13 @@ export async function openImporter(root, shared = null) {
         <button class="btn round" data-x="settings" aria-label="Settings">⚙︎</button></header>
       ${shared && ios && !standalone ? `
       <div class="hint handoff">
-        <p><b>Want it in the installed app?</b> Safari and the Home Screen app keep separate trips. Copy this link, open the app (or add it: <b>Share</b> › <b>Add to Home Screen</b>), then tap <b>Add shared trip</b>.</p>
-        <div class="row"><button class="btn" data-x="copy">Copy trip link</button></div>
-        <p class="muted small">Or save it right here in Safari. It works offline too, but Safari may clear it if you don’t open it for a few weeks.</p>
+        <p><b>To keep this trip in the installed app</b> (Safari and the Home Screen app keep separate trips):</p>
+        <ol>
+          <li><button class="btn primary" data-x="copy">Copy trip link</button></li>
+          <li>Open the app. Not installed yet? Tap <b>Share</b> › <b>Add to Home Screen</b> first; it opens to an empty trip list, that’s expected.</li>
+          <li>In the app, tap <b>Add shared trip</b>.</li>
+        </ol>
+        <p class="muted small">Or just save it below, here in Safari. It works offline too, but Safari may clear it if you don’t open it for a few weeks.</p>
       </div>` : ''}
       <section class="step1${shared ? ' hidden' : ''}">
         <label class="file-drop">
@@ -172,7 +176,7 @@ export async function openImporter(root, shared = null) {
     if (copy) copy.onclick = async () => {
       try {
         await navigator.clipboard.writeText(shared.link);
-        copy.textContent = 'Copied. Now open the app';
+        copy.textContent = 'Copied ✓ Now open the app';
       } catch {
         copy.textContent = 'Couldn’t copy: copy the address bar instead';
       }

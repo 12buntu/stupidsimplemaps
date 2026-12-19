@@ -169,6 +169,8 @@ details.advanced[open] { padding-bottom: 6px; }
 /* Sharing */
 .hint.handoff { margin: 12px 0; }
 .hint.handoff p { margin: 0 0 6px; }
-.hint.handoff .row { margin: 8px 0; }
+
 form.paste { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 12px; }
 dialog.share p { margin: 8px 0; }
+.hint.handoff ol { margin: 6px 0; padding-left: 22px; }
+.hint.handoff li { margin: 6px 0; }
