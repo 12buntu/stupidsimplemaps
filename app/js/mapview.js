@@ -6,7 +6,8 @@ import mlcontour from 'maplibre-contour';
 import { BlobSource } from './pmtiles-writer.js';
 import { getFile, readJSON, tripSetting, setTripSetting } from './opfs.js';
 import { buildStyle, contourOptions } from './style.js';
-import { buildGraph, snapToGraph, route, viaNames } from './graph.js';
+import { buildGraph, snapToGraph, route, routeVia, bestInsertion, viaNames } from './graph.js';
+import { pacingTimer } from './timer.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
 import { circleRing, padBbox } from './geo.js';
 import { drawProfile } from './chart.js';
@@ -35,10 +36,12 @@ export async function openTrip(root, id) {
         <button class="btn round" data-act="share" aria-label="Share this trip"><svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14V2M5.5 6.5 10 2l4.5 4.5M6 10H3v10h14V10h-3"/></svg></button>
         <button class="btn round" data-act="settings" aria-label="Settings">⚙︎</button>
       </div>
+      <button class="timer-chip hidden" aria-label="Pacing timer"></button>
       <div class="fabs">
         <button class="btn round" data-act="locate" aria-label="Show my location">◎</button>
         <button class="btn round" data-act="compass" aria-label="Compass heading">➤</button>
         <button class="btn round" data-act="route" aria-label="Route between two points">⤳</button>
+        <button class="btn round" data-act="timer" aria-label="Pacing timer">⏱</button>
       </div>
       <div class="sheet hidden" id="sheet"></div>
     </div>`);
@@ -133,7 +136,7 @@ export async function openTrip(root, id) {
     layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
     paint: { 'text-color': C.forest, 'text-halo-color': C.parchment, 'text-halo-width': 1.5 },
   });
-  add({ id: 'marks', type: 'circle', source: 'marks', paint: { 'circle-radius': 9, 'circle-color': ['match', ['get', 'which'], 'A', C.forest, C.ember], 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2.5 } });
+  add({ id: 'marks', type: 'circle', source: 'marks', paint: { 'circle-radius': 9, 'circle-color': ['match', ['get', 'which'], 'A', C.forest, 'B', C.ember, C.bark], 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2.5 } });
   add({ id: 'marks-label', type: 'symbol', source: 'marks', layout: { 'text-field': ['get', 'which'], 'text-font': ['Noto Sans Medium'], 'text-size': 11, 'text-allow-overlap': true }, paint: { 'text-color': '#fff' } });
   add({ id: 'hover', type: 'circle', source: 'hover', paint: { 'circle-radius': 6, 'circle-color': C.forest, 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2 } });
   add({ id: 'me-accuracy', type: 'fill', source: 'me', filter: ['==', ['get', 'part'], 'accuracy'], paint: { 'fill-color': C.gps, 'fill-opacity': 0.14 } });
@@ -270,12 +273,32 @@ export async function openTrip(root, id) {
   }
 
   // ---- routing ---------------------------------------------------------------------------
+  // A route goes A -> stop 1 -> stop 2 -> ... -> B. Stops force a particular way when there are
+  // several, and give a time for each leg. Points are snapToGraph() results.
+  state.stops = [];
+  const routePoints = () => [state.A, ...state.stops, state.B].filter(Boolean);
+  const stopLabel = (i, n) => (i === 0 ? 'A' : i === n - 1 ? 'B' : String(i));
+
+  function renderMarks() {
+    const pts = [state.A, ...state.stops, state.B];
+    const n = pts.length;
+    const feats = pts
+      .map((p, i) => p && { type: 'Feature', geometry: { type: 'Point', coordinates: p.coord }, properties: { which: stopLabel(i, n) } })
+      .filter(Boolean);
+    map.getSource('marks').setData({ type: 'FeatureCollection', features: feats });
+  }
+
   function setMark(which, lonLat) {
     state[which] = lonLat ? snapToGraph(graph, lonLat) : null;
-    const feats = ['A', 'B']
-      .filter((k) => state[k])
-      .map((k) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: state[k].coord }, properties: { which: k } }));
-    map.getSource('marks').setData({ type: 'FeatureCollection', features: feats });
+    renderMarks();
+  }
+
+  function addStop(lonLat) {
+    const P = snapToGraph(graph, lonLat);
+    if (!P) return;
+    const pts = [state.A, ...state.stops, state.B];
+    state.stops.splice(bestInsertion(graph, pts, P) - 1, 0, P);
+    renderMarks();
   }
 
   function startRoute({ A, B } = {}) {
@@ -286,6 +309,7 @@ export async function openTrip(root, id) {
     state.mode = 'route';
     shell.querySelector('[data-act=route]').classList.add('on');
     selectLine('');
+    state.stops = [];
     setMark('A', A || null);
     setMark('B', B || null);
     updateRoute();
@@ -294,6 +318,7 @@ export async function openTrip(root, id) {
   function exitRoute() {
     state.mode = 'browse';
     shell.querySelector('[data-act=route]').classList.remove('on');
+    state.stops = [];
     setMark('A', null);
     setMark('B', null);
     map.getSource('route').setData(EMPTY);
@@ -302,28 +327,41 @@ export async function openTrip(root, id) {
   function routeControls() {
     return `<div class="row">
       <button class="btn" data-x="meA" ${state.me ? '' : 'disabled'}>Start at my location</button>
-      <button class="btn" data-x="swap">Swap</button>
+      <button class="btn" data-x="swap">Reverse</button>
+      ${state.stops.length ? '<button class="btn" data-x="unstop">Remove stops</button>' : ''}
       <button class="btn" data-x="clear">Clear</button>
     </div>`;
   }
 
   function updateRoute() {
     const far = (s) => (s && s.dist > 150 ? ` <span class="warn">(${formatDistance(s.dist, units())} from the nearest trail)</span>` : '');
+    const pts = routePoints();
+    const n = pts.length;
     if (!state.A || !state.B) {
       map.getSource('route').setData(EMPTY);
       showSheet(`<h3>Route on ${{ both: 'your lines and trails', drawn: 'your lines', trails: 'mapped trails' }[routeOn]}</h3>
         <p>${!state.A ? 'Tap the map to set the <b>start</b> (A).' : `Start set${far(state.A)}. Tap to set the <b>end</b> (B).`}</p>${routeControls()}`);
     } else {
-      const r = route(graph, state.A, state.B);
-      if (!r) {
+      const r = routeVia(graph, pts);
+      if (r.failed != null) {
         map.getSource('route').setData(EMPTY);
-        showSheet(`<h3>No connection</h3><p>These points are on trails that don't connect${network.length ? ' inside the saved area' : ' in the imported map'}.</p>${routeControls()}`);
+        const leg = `${stopLabel(r.failed, n)} and ${stopLabel(r.failed + 1, n)}`;
+        showSheet(`<h3>No connection</h3><p>${n > 2 ? leg : 'These points'} are on trails that don't connect${network.length ? ' inside the saved area' : ' in the imported map'}.</p>${routeControls()}`);
       } else {
         map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} });
         const { p, html } = statsHtml(r.coords);
         const via = viaNames(r.legs, (l) => lineName.get(l));
         const viaHtml = via.length ? `<p class="via">Via ${via.map((n) => `<b>${esc(n)}</b>`).join(' → ')}</p>` : '';
-        showSheet(`<h3>A → B on trails</h3>${far(state.A) || far(state.B) ? `<p>${far(state.A)} ${far(state.B)}</p>` : ''}${viaHtml}${html}${routeControls()}`);
+        const farHtml = pts.some((x) => x.dist > 150) ? `<p>${pts.map((x, i) => (far(x) ? `${stopLabel(i, n)}${far(x)}` : '')).filter(Boolean).join(' ')}</p>` : '';
+        const pace = prefs().pace;
+        const legsHtml = n > 2
+          ? `<table class="legs">${r.parts.map((part, i) => {
+              const pp = profile(part.coords);
+              return `<tr><th>${stopLabel(i, n)} → ${stopLabel(i + 1, n)}</th><td>${formatDistance(pp.length, units())}</td><td>↑ ${formatElevation(pp.gain, units())}</td><td>${formatDuration(toblerTime(part.coords, pace))}</td></tr>`;
+            }).join('')}</table>`
+          : '';
+        showSheet(`<h3>${pts.map((_, i) => stopLabel(i, n)).join(' → ')} on trails</h3>${farHtml}${viaHtml}${legsHtml}${html}
+          <p class="muted">Tap the map to add a stop; tap a numbered stop to remove it.</p>${routeControls()}`);
         attachProfile(p, r.coords);
       }
     }
@@ -335,24 +373,51 @@ export async function openTrip(root, id) {
     q('[data-x=swap]').onclick = () => {
       const a = state.A?.coord;
       const b = state.B?.coord;
+      state.stops.reverse();
       setMark('A', b || null);
       setMark('B', a || null);
       updateRoute();
     };
+    const un = q('[data-x=unstop]');
+    if (un)
+      un.onclick = () => {
+        state.stops = [];
+        renderMarks();
+        updateRoute();
+      };
     q('[data-x=clear]').onclick = () => {
+      state.stops = [];
       setMark('A', null);
       setMark('B', null);
       updateRoute();
     };
   }
 
+  // In route mode a tap on (or right next to) a waypoint uses the waypoint's exact spot.
+  function tapTarget(e) {
+    const box = [
+      [e.point.x - 14, e.point.y - 14],
+      [e.point.x + 14, e.point.y + 14],
+    ];
+    const mark = map.queryRenderedFeatures(box, { layers: ['marks'] })[0];
+    if (mark) return { mark: mark.properties.which };
+    const pt = map.queryRenderedFeatures(box, { layers: ['trip-points'] })[0];
+    if (pt) return { ll: fc.features.find((f) => f.properties.id === pt.properties.id)?.geometry.coordinates };
+    return { ll: [e.lngLat.lng, e.lngLat.lat] };
+  }
+
   // ---- map interaction -------------------------------------------------------------------
   map.on('click', (e) => {
     if (state.mode === 'route') {
-      const ll = [e.lngLat.lng, e.lngLat.lat];
-      if (!state.A) setMark('A', ll);
-      else if (!state.B) setMark('B', ll);
-      else setMark('B', ll);
+      const t = tapTarget(e);
+      if (t.mark && /^\d+$/.test(t.mark)) {
+        state.stops.splice(Number(t.mark) - 1, 1); // tap a stop to remove it
+        renderMarks();
+      } else if (t.mark) {
+        return; // A or B: leave as is
+      } else if (!state.A) setMark('A', t.ll);
+      else if (!state.B) setMark('B', t.ll);
+      else addStop(t.ll);
       updateRoute();
       return;
     }
@@ -398,6 +463,7 @@ export async function openTrip(root, id) {
     state.me = ele != null ? [...c, ele] : c;
     state.accuracy = pos.coords.accuracy;
     renderMe();
+    timer.onPosition(state.me);
     if (state.follow) map.easeTo({ center: c, duration: 500 });
     shell.querySelector('[data-act=locate]').classList.add('on');
   }
@@ -472,6 +538,39 @@ export async function openTrip(root, id) {
     }
   };
 
+  // ---- pacing timer ----------------------------------------------------------------------
+  const timer = pacingTimer({
+    id,
+    chip: shell.querySelector('.timer-chip'),
+    showSheet: (html) => {
+      if (state.mode === 'route') exitRoute();
+      selectLine('');
+      showSheet(html);
+    },
+    isOpen: () => !sheet.classList.contains('hidden'),
+    getMe: () => state.me,
+    ensureGps: () => {
+      if (state.gps) return;
+      state.gps = true;
+      setTripSetting(id, 'gps', true);
+      startGps();
+    },
+    routeBetween: (a, b) => {
+      const A = snapToGraph(graph, a);
+      const B = snapToGraph(graph, b);
+      const r = A && B && route(graph, A, B);
+      return r && { length: r.length, seconds: r.seconds, far: Math.max(A.dist, B.dist) };
+    },
+    prefs,
+    setPace: (pace) => {
+      const p = { ...prefs(), pace };
+      setTripSetting(id, 'prefs', p);
+      localStorage.setItem('ssm:personal-defaults', JSON.stringify(p));
+    },
+    units,
+  });
+  shell.querySelector('[data-act=timer]').onclick = () => timer.open();
+
   shell.querySelector('[data-act=route]').onclick = () => {
     if (state.mode === 'route') closeSheet();
     else startRoute({});
@@ -503,6 +602,7 @@ export async function openTrip(root, id) {
 
   return () => {
     stopGps();
+    timer.dispose();
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('deviceorientation', onOrientation);
     window.removeEventListener('deviceorientationabsolute', onOrientation);

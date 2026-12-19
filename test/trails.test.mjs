@@ -178,3 +178,29 @@ test('tobler time stays sane across a near-zero-length step with an elevation ju
   const { toblerSeconds } = await import('../app/js/timing.js');
   assert.ok(toblerSeconds(0.05, 3) < 5);
 });
+
+test('a loop that starts and ends on itself still joins the trail it touches', () => {
+  const M = 0.001;
+  // Out-and-back drawn as a closed loop whose ends meet on top of a through trail.
+  const through = { id: 'at', coords: [[-2 * M, 0, 100], [2 * M, 0, 100]] };
+  const loop = { id: 'loop', coords: [[0, 0.00005, 100], [0, 3 * M, 100], [0.0001, 3 * M, 100], [0.0001, 0.00005, 100], [0, 0.00005, 100]] };
+  const g = buildGraph([through, loop]);
+  const r = route(g, snapToGraph(g, [-2 * M, 0]), snapToGraph(g, [0.00005, 3 * M]));
+  assert.ok(r, 'loop reachable from the through trail');
+});
+
+test('stops: best insertion order and routing through them', async () => {
+  const { routeVia, bestInsertion } = await import('../app/js/graph.js');
+  const M = 0.001;
+  const g = buildGraph([{ id: 'l', coords: Array.from({ length: 11 }, (_, i) => [i * M, 0, 100]) }]);
+  const s = (x) => snapToGraph(g, [x * M, 0]);
+  const pts = [s(0), s(10)];
+  assert.equal(bestInsertion(g, pts, s(3)), 1);
+  pts.splice(1, 0, s(3));
+  assert.equal(bestInsertion(g, pts, s(7)), 2); // after stop 1, before B
+  pts.splice(2, 0, s(7));
+  const r = routeVia(g, pts);
+  assert.equal(r.parts.length, 3);
+  assert.ok(Math.abs(r.length - 10 * 111.2) < 20);
+  assert.ok(Math.abs(r.parts[1].length - 4 * 111.2) < 10);
+});
