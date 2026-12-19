@@ -26,6 +26,15 @@ One static app, hosted on GitHub Pages. **Trips never touch this repo**: each tr
 - **Route** (⤳): tap a start and end, or "From my location", and the app finds the fastest way over your imported lines **and the default trails** (Tobler time, so it avoids needless climbs), and lists the trails it takes. Forest roads (tracks) count as trails; no road routing.
 - Time estimates: **Tobler** hiking function with a personal pace factor, and **Naismith** (5 km/h + 1 h per 600 m ascent, configurable, optional Langmuir descent corrections).
 
+### Sharing a trip
+
+The share button (top bar of a trip) gives a **link that carries the trip itself**, with no server involved:
+
+- `…/stupidsimplemaps/#/s/1.<payload>`: `payload` is base64url of deflate-raw of a small JSON "recipe": the trip's lines, waypoints and areas, its saved region, and which layers and detail it used. Lines are simplified to 2 m and stored as [encoded polylines](https://developers.google.com/maps/documentation/utilities/polylinealgorithm) (precision 5, ~1 m), roughly 120–140 characters of link per km of line. The format is documented at the top of `app/js/share.js`.
+- The part after `#` is never sent to any server. Map tiles are not in the link: the recipient's app downloads the same region from the same sources, exactly like a fresh import.
+- Opening a link shows the import screen with the sender's area and detail pre-set. In iOS Safari it also explains the handoff: Safari and the installed app keep separate trips, so **Copy trip link**, open the app, tap **Add shared trip** (reads the link from the clipboard, or paste it by hand).
+- Also: **GeoJSON file** export (full detail, elevations kept, simplestyle properties) through the share sheet or a download. It carries the same settings in an `ssm` member, so importing it under **New trip** starts from the sender's area and detail too.
+
 ## Storage
 
 - Each trip lives in the Origin Private File System under `trips/<trip-id>/` (`meta.json`, `trip.json`, `basemap.pmtiles`, `terrain.pmtiles`, `trails.pmtiles`, `network.json`). Per-trip settings use `localStorage` keys `ssm:trip:<trip-id>:*`.
@@ -78,6 +87,8 @@ scripts/build.mjs, scripts/serve.mjs
 ### Testing on an iPhone
 
 Open the Pages URL in Safari, **Share › Add to Home Screen**, open the installed app, add a trip, then turn on airplane mode and check: the app opens, the map and contours render, tapping lines shows profiles, routing works, GPS shows your position.
+
+Sharing: send a trip link to yourself over Messages and mail, tap it (it opens in Safari), use **Copy trip link**, then **Add shared trip** in the installed app. Note how long a link each app passes through intact.
 
 ## Later
 

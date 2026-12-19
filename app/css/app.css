@@ -165,3 +165,10 @@ details.advanced[open] summary::after { content: '▼'; }
 details.advanced[open] { padding-bottom: 6px; }
 
 .sheet .via { margin: 0.3rem 0; line-height: 1.4; }
+
+/* Sharing */
+.hint.handoff { margin: 12px 0; }
+.hint.handoff p { margin: 0 0 6px; }
+.hint.handoff .row { margin: 8px 0; }
+form.paste { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 12px; }
+dialog.share p { margin: 8px 0; }

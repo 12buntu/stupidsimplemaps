@@ -32,6 +32,7 @@ export async function openTrip(root, id) {
       <div class="topbar">
         <a class="btn round" href="#/" aria-label="All trips">‹</a>
         <div class="title">${esc(meta.name)}</div>
+        <button class="btn round" data-act="share" aria-label="Share this trip"><svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14V2M5.5 6.5 10 2l4.5 4.5M6 10H3v10h14V10h-3"/></svg></button>
         <button class="btn round" data-act="settings" aria-label="Settings">⚙︎</button>
       </div>
       <div class="fabs">
@@ -474,6 +475,11 @@ export async function openTrip(root, id) {
   shell.querySelector('[data-act=route]').onclick = () => {
     if (state.mode === 'route') closeSheet();
     else startRoute({});
+  };
+
+  shell.querySelector('[data-act=share]').onclick = async () => {
+    const { openShareDialog } = await import('./share-dialog.js');
+    openShareDialog(meta, fc.features).catch((e) => toast(`Couldn’t prepare the share: ${e.message}`));
   };
 
   shell.querySelector('[data-act=settings]').onclick = () =>

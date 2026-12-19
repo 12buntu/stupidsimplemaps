@@ -17,6 +17,11 @@ async function render() {
     } else if (hash === '#/new') {
       const { openImporter } = await import('./importer.js');
       cleanup = await openImporter(root);
+    } else if (hash.startsWith('#/s/')) {
+      const { decodeRecipe, recipeToGeoJSON } = await import('./share.js');
+      const geojson = recipeToGeoJSON(await decodeRecipe(hash.slice(4)));
+      const { openImporter } = await import('./importer.js');
+      cleanup = await openImporter(root, { geojson, link: location.href });
     } else {
       await renderList();
     }
@@ -50,7 +55,12 @@ async function renderList() {
           </li>`).join('')}
       </ul>
       ${trips.length ? '' : '<p class="muted">No trips yet. Export a map from CalTopo as GeoJSON, then add it here. Everything is saved on this device and works offline.</p>'}
-      <div class="row"><a class="btn primary" href="#/new">+ New trip</a></div>
+      <div class="row"><a class="btn primary" href="#/new">+ New trip</a><button class="btn" data-x="paste">Add shared trip</button></div>
+      <form class="paste hidden">
+        <label>Paste a shared trip link <input name="link" type="text" inputmode="url" placeholder="https://…#/s/…" autocomplete="off"></label>
+        <p class="error hidden"></p>
+        <div class="row end"><button class="btn primary">Open</button></div>
+      </form>
       <p class="muted small">${est ? `Using ${formatBytes(est.usage)} of ${formatBytes(est.quota)} available.` : ''} ${persisted ? 'Storage is persistent.' : 'Storage may be cleared by the system if space runs low.'}</p>
     </div>`);
   page.querySelectorAll('[data-x=del]').forEach((btn) => {
@@ -65,6 +75,34 @@ async function renderList() {
       }
     };
   });
+  // Add shared trip: read the link from the clipboard (iOS asks to allow Paste), or paste it by hand.
+  const form = page.querySelector('form.paste');
+  const err = form.querySelector('.error');
+  const openShared = async (text) => {
+    const { findPayload } = await import('./share.js');
+    const payload = findPayload(text);
+    if (payload) location.hash = `#/s/${payload}`;
+    return !!payload;
+  };
+  page.querySelector('[data-x=paste]').onclick = async () => {
+    let text = '';
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      /* not allowed or not supported: fall back to the field */
+    }
+    if (await openShared(text)) return;
+    form.classList.remove('hidden');
+    err.textContent = text ? 'The clipboard doesn’t hold a trip link. Paste it below.' : '';
+    err.classList.toggle('hidden', !text);
+    form.link.focus();
+  };
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (await openShared(form.link.value)) return;
+    err.textContent = 'That isn’t a trip link. It should contain “#/s/”.';
+    err.classList.remove('hidden');
+  };
   root.append(page);
 }
 
