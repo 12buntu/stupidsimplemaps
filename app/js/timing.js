@@ -14,7 +14,9 @@ export function toblerKmh(slope) {
 /** Seconds to cover a segment of length `lenM` with elevation change `dhM`, at pace factor 1. */
 export function toblerSeconds(lenM, dhM) {
   if (lenM <= 0) return 0;
-  const slope = dhM / lenM;
+  // Clamp to ±100% grade: two nearly identical points with slightly different elevations
+  // (where lines join, or DEM noise) would otherwise make a near-infinite slope and time.
+  const slope = Math.max(-1, Math.min(1, dhM / lenM));
   return (lenM / 1000 / toblerKmh(slope)) * 3600;
 }
 

@@ -10,6 +10,7 @@ export function personalDefaults() {
   const fallback = {
     units: /^en-(US|LR|MM)/.test(navigator.language) ? 'imperial' : 'metric',
     pace: 1,
+    routeOn: 'both',
     flatKmh: 5,
     climbMPerH: 600,
     langmuir: false,
@@ -36,6 +37,13 @@ export function openSettings({ trip, prefs, onSave }) {
               <option value="imperial" ${prefs.units === 'imperial' ? 'selected' : ''}>Miles / feet</option>
               <option value="metric" ${prefs.units === 'metric' ? 'selected' : ''}>Kilometers / meters</option>
             </select></label>
+          <label>Route on
+            <select name="routeOn">
+              <option value="both" ${(prefs.routeOn || 'both') === 'both' ? 'selected' : ''}>Your lines and mapped trails</option>
+              <option value="drawn" ${prefs.routeOn === 'drawn' ? 'selected' : ''}>Your lines only</option>
+              <option value="trails" ${prefs.routeOn === 'trails' ? 'selected' : ''}>Mapped trails only</option>
+            </select>
+            <small>With both, your lines win where they overlap a mapped trail.</small></label>
           <label>Tobler pace factor <output>${prefs.pace}</output>
             <input name="pace" type="range" min="0.5" max="1.5" step="0.05" value="${prefs.pace}">
             <small>1 = Tobler's hiking function. 0.8 = 20% slower (heavy pack), 1.2 = 20% faster.</small></label>
@@ -77,6 +85,7 @@ export function openSettings({ trip, prefs, onSave }) {
       if (prefs) {
         const p = {
           units: f.get('units'),
+          routeOn: f.get('routeOn') || 'both',
           pace: Number(f.get('pace')),
           flatKmh: Number(f.get('flatKmh')),
           climbMPerH: Number(f.get('climbMPerH')),
