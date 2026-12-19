@@ -60,6 +60,9 @@ await cp(nm('maplibre-contour/dist/index.mjs'), path.join(vendor, 'maplibre-cont
 // UI font (IBM Plex Sans, OFL), bundled so it works offline. Latin subset only.
 for (const f of ['400-normal', '400-italic', '600-normal', '700-normal'])
   await cp(nm(`@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-${f}.woff2`), path.join(vendor, 'plex', `plex-sans-${f}.woff2`));
+// Mono for the stat tiles' numbers.
+for (const f of ['400-normal', '600-normal'])
+  await cp(nm(`@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-${f}.woff2`), path.join(vendor, 'plex', `plex-mono-${f}.woff2`));
 await cp(nm('@fontsource/ibm-plex-sans/LICENSE'), path.join(vendor, 'plex', 'LICENSE.txt')).catch(() => {});
 // Strip source map comments (maps are not shipped).
 for (const f of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'pmtiles.mjs', 'maplibre-contour.mjs']) {
