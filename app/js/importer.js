@@ -1,6 +1,7 @@
 // "New trip" screen: import a CalTopo GeoJSON, pick the area and detail, save everything on-device.
 
 import { maplibregl } from './maplibre-setup.js';
+import { C, useDots } from './theme.js';
 import { normalizeGeoJSON, summarize } from './geojson.js';
 import { bboxOf, padBbox, tileCount } from './geo.js';
 import { appSettings, resolveRegion, TRAILS_ATTRIBUTION } from './sources.js';
@@ -150,12 +151,13 @@ export async function openImporter(root) {
       units: 'metric',
     });
     map = new maplibregl.Map({ container: $('#preview'), style, bounds: bbox(), fitBoundsOptions: { padding: 16 }, attributionControl: { compact: true } });
+    useDots(map);
     map.on('load', () => {
       map.addSource('bbox', { type: 'geojson', data: bboxPolygon(bbox()) });
       map.addSource('trip', { type: 'geojson', data: fc });
-      map.addLayer({ id: 'bbox', type: 'line', source: 'bbox', paint: { 'line-color': '#1565c0', 'line-width': 2, 'line-dasharray': [3, 2] } });
+      map.addLayer({ id: 'bbox', type: 'line', source: 'bbox', paint: { 'line-color': C.ember, 'line-width': 2, 'line-dasharray': [3, 2] } });
       map.addLayer({ id: 'lines', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], paint: { 'line-color': ['get', 'color'], 'line-width': 3 } });
-      map.addLayer({ id: 'pts', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 5, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+      map.addLayer({ id: 'pts', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 5, 'circle-color': ['get', 'color'], 'circle-stroke-color': C.parchment, 'circle-stroke-width': 1.5 } });
     });
     map.on('error', (e) => console.warn('preview map:', e.error?.message || e));
   }

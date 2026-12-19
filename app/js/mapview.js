@@ -14,6 +14,7 @@ import { DemSampler } from './dem.js';
 import { personalDefaults, openSettings } from './settings.js';
 import { h, esc } from './ui.js';
 import { trailLabel, trimNetwork, mergeOverlaps, SOURCE_LABEL } from './network.js';
+import { C, useDots } from './theme.js';
 
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -98,6 +99,7 @@ export async function openTrip(root, id) {
     attributionControl: { compact: true },
     dragRotate: true,
   });
+  useDots(map);
   map.addControl(new maplibregl.ScaleControl({ unit: prefs().units }), 'bottom-left');
   map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitch: false }), 'top-right');
   await new Promise((r) => map.once('load', r));
@@ -115,24 +117,27 @@ export async function openTrip(root, id) {
   const add = (l) => map.addLayer(l);
   add({ id: 'trip-area-fill', type: 'fill', source: 'trip', filter: ['==', ['get', 'kind'], 'area'], paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.12 } });
   add({ id: 'trip-area-line', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'area'], paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-dasharray': [2, 1] } });
-  add({ id: 'trip-line-casing', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'width'], 3], 'line-opacity': 0.8 } });
+  add({ id: 'trip-line-casing', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.parchment, 'line-width': ['+', ['get', 'width'], 3], 'line-opacity': 0.85 } });
   add({ id: 'trip-line', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] } });
-  add({ id: 'trip-line-selected', type: 'line', source: 'trip', filter: ['==', ['get', 'id'], ''], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': ['+', ['get', 'width'], 3] } });
-  add({ id: 'sel-line', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': 5, 'line-opacity': 0.8 } });
-  add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 9 } });
-  add({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': 5 } });
-  add({ id: 'trip-points', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 6, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  // Selected line or trail: gold on a forest casing.
+  add({ id: 'trip-line-selected-casing', type: 'line', source: 'trip', filter: ['==', ['get', 'id'], ''], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.forest, 'line-width': ['+', ['get', 'width'], 6] } });
+  add({ id: 'trip-line-selected', type: 'line', source: 'trip', filter: ['==', ['get', 'id'], ''], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.gold, 'line-width': ['+', ['get', 'width'], 3] } });
+  add({ id: 'sel-casing', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.forest, 'line-width': 8 } });
+  add({ id: 'sel-line', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.gold, 'line-width': 5 } });
+  add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.parchment, 'line-width': 9 } });
+  add({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': C.ember, 'line-width': 5 } });
+  add({ id: 'trip-points', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 6, 'circle-color': ['get', 'color'], 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2 } });
   add({
     id: 'trip-labels', type: 'symbol', source: 'trip', filter: ['all', ['==', ['get', 'kind'], 'point'], ['!=', ['get', 'name'], '']],
     layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true },
-    paint: { 'text-color': '#222', 'text-halo-color': '#fff', 'text-halo-width': 1.5 },
+    paint: { 'text-color': C.forest, 'text-halo-color': C.parchment, 'text-halo-width': 1.5 },
   });
-  add({ id: 'marks', type: 'circle', source: 'marks', paint: { 'circle-radius': 8, 'circle-color': ['match', ['get', 'which'], 'A', '#2e7d32', '#c62828'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
+  add({ id: 'marks', type: 'circle', source: 'marks', paint: { 'circle-radius': 9, 'circle-color': ['match', ['get', 'which'], 'A', C.forest, C.ember], 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2.5 } });
   add({ id: 'marks-label', type: 'symbol', source: 'marks', layout: { 'text-field': ['get', 'which'], 'text-font': ['Noto Sans Medium'], 'text-size': 11, 'text-allow-overlap': true }, paint: { 'text-color': '#fff' } });
-  add({ id: 'hover', type: 'circle', source: 'hover', paint: { 'circle-radius': 6, 'circle-color': '#111', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-  add({ id: 'me-accuracy', type: 'fill', source: 'me', filter: ['==', ['get', 'part'], 'accuracy'], paint: { 'fill-color': '#1e88e5', 'fill-opacity': 0.12 } });
+  add({ id: 'hover', type: 'circle', source: 'hover', paint: { 'circle-radius': 6, 'circle-color': C.forest, 'circle-stroke-color': C.parchment, 'circle-stroke-width': 2 } });
+  add({ id: 'me-accuracy', type: 'fill', source: 'me', filter: ['==', ['get', 'part'], 'accuracy'], paint: { 'fill-color': C.gps, 'fill-opacity': 0.14 } });
   add({ id: 'me-heading', type: 'symbol', source: 'me', filter: ['all', ['==', ['get', 'part'], 'dot'], ['has', 'heading']], layout: { 'icon-image': 'ssm-arrow', 'icon-rotate': ['get', 'heading'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
-  add({ id: 'me-dot', type: 'circle', source: 'me', filter: ['==', ['get', 'part'], 'dot'], paint: { 'circle-radius': 7, 'circle-color': '#1e88e5', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
+  add({ id: 'me-dot', type: 'circle', source: 'me', filter: ['==', ['get', 'part'], 'dot'], paint: { 'circle-radius': 7, 'circle-color': C.gps, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
 
   // ---- trail network: your lines + the default trails saved with the trip ----------------
   const lines = fc.features.filter((f) => f.properties.kind === 'line');
@@ -146,6 +151,10 @@ export async function openTrip(root, id) {
   const routeNet = routeOn === 'drawn' ? [] : routeOn === 'trails' ? network : trimNetwork(network, drawn);
   for (const l of routeNet) lineName.set(l.id, trailLabel(l.props));
   const graph = buildGraph([...(routeOn === 'trails' ? [] : drawn), ...routeNet.map((l) => ({ id: l.id, coords: l.coords }))]);
+
+  function selectLine(id) {
+    for (const l of ['trip-line-selected-casing', 'trip-line-selected']) map.setFilter(l, ['==', ['get', 'id'], id]);
+  }
 
   // ---- state & sheet ---------------------------------------------------------------------
   const state = { mode: 'browse', A: null, B: null, me: null, heading: null, follow: false, gps: false };
@@ -164,7 +173,7 @@ export async function openTrip(root, id) {
   function closeSheet() {
     sheet.classList.add('hidden');
     placeFabs();
-    map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
+    selectLine('');
     map.getSource('hover').setData(EMPTY);
     map.getSource('sel').setData(EMPTY);
     if (state.mode === 'route') exitRoute();
@@ -198,7 +207,7 @@ export async function openTrip(root, id) {
   }
 
   function showLine(f) {
-    map.setFilter('trip-line-selected', ['==', ['get', 'id'], f.properties.id]);
+    selectLine(f.properties.id);
     const coords = f.geometry.coordinates;
     const { p, html } = statsHtml(coords);
     showSheet(`<h3>${esc(f.properties.name || 'Path')}</h3>${f.properties.description ? `<p class="desc">${esc(f.properties.description)}</p>` : ''}${html}
@@ -211,7 +220,7 @@ export async function openTrip(root, id) {
 
   // A default trail (from the trip's trail layer): name, source, and the same stats as a line.
   function showTrail(l) {
-    map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
+    selectLine('');
     map.getSource('sel').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: l.coords }, properties: {} });
     const p = l.props;
     const bits = [
@@ -275,7 +284,7 @@ export async function openTrip(root, id) {
     }
     state.mode = 'route';
     shell.querySelector('[data-act=route]').classList.add('on');
-    map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
+    selectLine('');
     setMark('A', A || null);
     setMark('B', B || null);
     updateRoute();
@@ -500,7 +509,7 @@ function addArrowImage(map) {
   const c = document.createElement('canvas');
   c.width = c.height = s;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = 'rgba(30, 136, 229, 0.85)';
+  ctx.fillStyle = 'rgba(47, 111, 208, 0.85)';
   ctx.beginPath();
   ctx.moveTo(s / 2, 2);
   ctx.lineTo(s / 2 + 9, s / 2 - 4);
