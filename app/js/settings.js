@@ -47,9 +47,9 @@ export function openSettings({ trip, prefs, onSave }) {
         </fieldset>` : ''}
         <fieldset>
           <legend>Map data sources (used when saving a new trip)</legend>
-          <label>Basemap PMTiles URL
-            <input name="basemapUrl" type="url" placeholder="https://…/basemap.pmtiles" value="${esc(src.basemapUrl)}">
-            <small>A Protomaps PMTiles file on a host that allows CORS range requests (e.g. your own Cloudflare R2 bucket). Empty = terrain only.</small></label>
+          <label>Basemap (PMTiles or regions.json URL)
+            <input name="basemapUrl" type="url" placeholder="https://…/regions.json" value="${esc(src.basemapUrl)}">
+            <small>Our R2 region list or a Protomaps .pmtiles file on a host that allows CORS range requests. Empty = terrain only.</small></label>
           <label>Terrain tiles (terrarium PNG, XYZ template or .pmtiles URL)
             <input name="terrainUrl" type="url" value="${esc(src.terrainUrl)}"></label>
         </fieldset>

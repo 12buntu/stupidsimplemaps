@@ -45,6 +45,8 @@ async function walk(dir) {
 
 await rm(dist, { recursive: true, force: true });
 await cp(path.join(root, 'app'), dist, { recursive: true });
+// Deploy-time config: default basemap source (a .pmtiles URL or a regions.json index).
+await writeFile(path.join(dist, 'config.json'), JSON.stringify({ basemapUrl: process.env.BASEMAP_URL || '' }));
 const vendor = path.join(dist, 'vendor');
 await mkdir(vendor, { recursive: true });
 

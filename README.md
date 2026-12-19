@@ -37,7 +37,7 @@ Set in **Settings** (⚙︎). Defaults:
 
 | Layer | Default | Notes |
 |---|---|---|
-| Basemap | none: set it once in Settings | A Protomaps-schema `.pmtiles` file on a host that allows CORS range requests. The [Protomaps daily builds](https://docs.protomaps.com/basemaps/downloads) don't send CORS headers (and are deleted after about a week), so copy a build or a regional extract to your own bucket, e.g. Cloudflare R2. Without a basemap, trips save terrain only. |
+| Basemap | `BASEMAP_URL` repo variable, baked in at deploy: our R2 `regions.json` | Regional Protomaps extracts in our own Cloudflare R2 bucket, refreshed monthly by `.github/workflows/basemap.yml` (see [basemap/README.md](basemap/README.md)). A trip uses the region that contains it. The Protomaps daily builds can't be used directly: they send no CORS headers. Settings can override with any CORS-enabled `.pmtiles` or `regions.json` URL. |
 | Terrain | `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png` | Open data on AWS, CORS-enabled. A terrarium `.pmtiles` URL works too. |
 
 Map data © OpenStreetMap contributors (via Protomaps). Never point this at the public OSM tile servers.
@@ -69,7 +69,7 @@ scripts/build.mjs, scripts/serve.mjs
 
 ### Deploying
 
-`.github/workflows/pages.yml` tests, builds and deploys `dist/` on every push to `main`. One-time setup: repo **Settings › Pages › Source: GitHub Actions**.
+`.github/workflows/pages.yml` tests, builds and deploys `dist/` on every push to `main`. One-time setup: repo **Settings › Pages › Source: GitHub Actions**, and the R2 setup in [basemap/README.md](basemap/README.md).
 
 ### Testing on an iPhone
 

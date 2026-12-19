@@ -1,6 +1,7 @@
 // App entry: routing between the trip list, the importer and a trip's map.
 import { listTrips, deleteTrip } from './opfs.js';
 import { h, esc, formatBytes } from './ui.js';
+import { loadConfig } from './sources.js';
 
 const root = document.getElementById('app');
 let cleanup = null;
@@ -72,4 +73,4 @@ navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW registration failed', e));
 }
-render();
+loadConfig().then(render);

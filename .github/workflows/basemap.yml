@@ -1,0 +1,78 @@
+name: Refresh basemap extracts
+
+on:
+  schedule:
+    - cron: '17 9 2 * *' # monthly, the 2nd at 09:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: basemap
+  cancel-in-progress: false
+
+env:
+  PMTILES_VERSION: 1.31.2
+  AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  AWS_DEFAULT_REGION: auto
+  AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+  AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+  R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+  R2_BUCKET: ${{ vars.R2_BUCKET }}
+  R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check configuration
+        run: |
+          for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY R2_BUCKET R2_PUBLIC_URL; do
+            if [ -z "${!v}" ]; then echo "::error::$v is not set. See basemap/README.md for setup."; exit 1; fi
+          done
+
+      - name: Install pmtiles CLI
+        run: |
+          curl -sSL -o /tmp/pmtiles.tgz "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf /tmp/pmtiles.tgz -C /usr/local/bin pmtiles
+          pmtiles version
+
+      - name: Find newest planet build
+        run: |
+          KEY=$(curl -sSf https://build-metadata.protomaps.dev/builds.json | jq -r '[.[].key | select(test("^[0-9]{8}\\.pmtiles$"))] | sort | last')
+          echo "BUILD_KEY=$KEY" >> "$GITHUB_ENV"
+          echo "BUILD=${KEY%.pmtiles}" >> "$GITHUB_ENV"
+          echo "Using $KEY"
+
+      - name: Extract and upload regions
+        run: |
+          set -euo pipefail
+          s3() { aws s3 --endpoint-url "$R2_ENDPOINT" "$@"; }
+          echo '[]' > index.json
+          while read -r row; do
+            ID=$(jq -r .id <<<"$row")
+            BBOX=$(jq -r '.bbox | join(",")' <<<"$row")
+            MAXZ=$(jq -r '.maxzoom // 15' <<<"$row")
+            FILE="$ID-$BUILD.pmtiles"
+            pmtiles extract "https://build.protomaps.com/$BUILD_KEY" "$FILE" --bbox="$BBOX" --maxzoom="$MAXZ" --download-threads=8
+            s3 cp "$FILE" "s3://$R2_BUCKET/$FILE" --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable"
+            jq --argjson r "$row" --arg url "$R2_PUBLIC_URL/$FILE" --arg build "$BUILD" --argjson bytes "$(stat -c %s "$FILE")" \
+              '. + [$r + {url: $url, build: $build, bytes: $bytes}]' index.json > index.tmp && mv index.tmp index.json
+            rm "$FILE"
+          done < <(jq -c '.[]' basemap/regions.json)
+          s3 cp index.json "s3://$R2_BUCKET/regions.json" --content-type application/json --cache-control "public, max-age=300"
+          cat index.json
+
+      - name: Remove old extracts (keep current + previous per region)
+        run: |
+          for ID in $(jq -r '.[].id' basemap/regions.json); do
+            aws s3 --endpoint-url "$R2_ENDPOINT" ls "s3://$R2_BUCKET/" | awk '{print $4}' | grep -E "^$ID-[0-9]{8}\.pmtiles$" | sort | head -n -2 | while read -r OLD; do
+              echo "deleting $OLD"
+              aws s3 --endpoint-url "$R2_ENDPOINT" rm "s3://$R2_BUCKET/$OLD"
+            done
+          done

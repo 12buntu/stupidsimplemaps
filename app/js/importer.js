@@ -124,7 +124,7 @@ export async function openImporter(root) {
 
   async function showPreview() {
     try {
-      basemapUrl = await resolveBasemapUrl(settings.basemapUrl);
+      basemapUrl = await resolveBasemapUrl(settings.basemapUrl, bbox());
     } catch (e) {
       showError(e.message);
       $('[name=useBasemap]').checked = false;
@@ -158,7 +158,14 @@ export async function openImporter(root) {
   $('[data-x=save]').onclick = async () => {
     showError('');
     const name = $('[name=name]').value.trim() || 'Trip';
-    const useBasemap = $('[name=useBasemap]').checked && !!basemapUrl;
+    let useBasemap = $('[name=useBasemap]').checked && !!basemapUrl;
+    if (useBasemap) {
+      try {
+        basemapUrl = await resolveBasemapUrl(settings.basemapUrl, bbox()); // margin may have changed
+      } catch (e) {
+        return showError(`${e.message} Untick Basemap to save terrain only.`);
+      }
+    }
     const useTerrain = $('[name=useTerrain]').checked;
     const est = estimate();
     try {

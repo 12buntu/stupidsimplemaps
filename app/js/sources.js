@@ -2,9 +2,9 @@
 // with HTTP range requests (PMTiles) or plain tile requests (XYZ), and stored in OPFS.
 
 export const DEFAULTS = {
-  // A PMTiles basemap (Protomaps schema) on a host that allows CORS range requests, e.g. a
-  // Protomaps build or regional extract copied to your own bucket. The Protomaps daily builds
-  // themselves don't send CORS headers, so a browser can't read them directly.
+  // A PMTiles basemap (Protomaps schema) on a host that allows CORS range requests, or a
+  // regions.json index of such extracts. Filled from config.json at deploy time (BASEMAP_URL).
+  // The Protomaps daily builds themselves don't send CORS headers, so browsers can't read them.
   basemapUrl: '',
   // AWS Open Data "Terrain Tiles" (Mapzen terrarium encoding), CORS-enabled, max zoom 15.
   terrainUrl: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
@@ -27,8 +27,33 @@ export function saveAppSettings(s) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(out));
 }
 
-/** The configured basemap PMTiles URL. Throws when none is set. */
-export async function resolveBasemapUrl(url = appSettings().basemapUrl) {
-  if (url) return url;
-  throw new Error('No basemap source is set, so only terrain will be saved. Add a basemap PMTiles URL in Settings (⚙︎).');
+/** Load deploy-time defaults (dist/config.json). Call once before reading settings. */
+export async function loadConfig() {
+  try {
+    const cfg = await (await fetch(new URL('../config.json', import.meta.url))).json();
+    if (cfg.basemapUrl) DEFAULTS.basemapUrl = cfg.basemapUrl;
+  } catch {
+    /* no config: keep built-in defaults */
+  }
+}
+
+const contains = (outer, inner) =>
+  outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
+
+/**
+ * Resolve the basemap setting to a PMTiles URL for a trip's bbox.
+ * The setting is either a .pmtiles URL, or a regions.json index
+ * ([{id, name, bbox, url}], written by .github/workflows/basemap.yml): then the first
+ * region that contains the whole bbox is used.
+ */
+export async function resolveBasemapUrl(url = appSettings().basemapUrl, bbox = null) {
+  if (!url) throw new Error('No basemap source is set, so only terrain will be saved. Add a basemap URL in Settings (⚙︎).');
+  if (!/\.json(\?|#|$)/i.test(url)) return url;
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`Couldn't load the basemap region list (HTTP ${res.status}).`);
+  const regions = await res.json();
+  const hit = bbox ? regions.find((r) => contains(r.bbox, bbox)) : regions[0];
+  if (!hit)
+    throw new Error(`This trip is outside the saved basemap regions (${regions.map((r) => r.name || r.id).join(', ')}). Only terrain will be saved; add a region to basemap/regions.json to cover it.`);
+  return hit.url;
 }
