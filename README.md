@@ -24,6 +24,7 @@ One static app, hosted on GitHub Pages. **Trips never touch this repo**: each tr
 - Live GPS position with accuracy circle; compass heading (iOS asks for permission on tap). GPS runs only while the app is on screen.
 - Tap a line: distance, gain/loss, elevation profile (drag on it to see the spot on the map), time estimates.
 - **Route** (⤳): tap a start and end, or "From my location", and the app finds the fastest way over your imported lines **and the default trails** (Tobler time, so it avoids needless climbs), and lists the trails it takes. Forest roads (tracks) count as trails; no road routing.
+- **Stops**: once A and B are set, tap more points to route A → 1 → 2 → … → B. Each stop goes where it adds the least time; tap a numbered stop to remove it. Use stops to force one way when there are several, and to get distance, climb and time for each leg.
 - Time estimates: **Tobler** hiking function with a personal pace factor, and **Naismith** (5 km/h + 1 h per 600 m ascent, configurable, optional Langmuir descent corrections).
 
 ### Sharing a trip

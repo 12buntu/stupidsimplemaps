@@ -80,11 +80,13 @@ export function buildGraph(lines, opts = {}) {
       }
   }
 
-  // 2. Line ends that stop short of (or overshoot onto) another line.
-  const nearestSegment = (p, maxD, skip) => {
+  // 2. Line ends that stop short of (or overshoot onto) another line. An end joins the nearest
+  // point of *every* line within reach, not just the nearest line: a loop or out-and-back ends
+  // on itself, and joining only that would leave it cut off from the lines around it.
+  const nearSegments = (p, maxD, skip) => {
     const cx = Math.floor(p[0] / CELL_M);
     const cy = Math.floor(p[1] / CELL_M);
-    let best = null;
+    const best = new Map(); // line -> {li, si, t, d2}
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++) {
         const cell = grid.get(key(cx + dx, cy + dy));
@@ -92,19 +94,19 @@ export function buildGraph(lines, opts = {}) {
         for (const [li, si] of cell) {
           if (skip(li, si)) continue;
           const r = projectOnSegment(p, P[li][si], P[li][si + 1]);
-          if (r.d2 <= maxD * maxD && (!best || r.d2 < best.d2)) best = { li, si, t: r.t, d2: r.d2 };
+          const b = best.get(li);
+          if (r.d2 <= maxD * maxD && (!b || r.d2 < b.d2)) best.set(li, { li, si, t: r.t, d2: r.d2 });
         }
       }
-    return best;
+    return [...best.values()];
   };
   const extraEdges = []; // [lineA, vertexA, lineB, {si,t}] connectors for snapped ends
   P.forEach((pts, li) => {
     for (const end of [0, pts.length - 1]) {
       const p = pts[end];
-      const best = nearestSegment(p, endpointSnapM, (l2, s2) =>
+      for (const best of nearSegments(p, endpointSnapM, (l2, s2) =>
         l2 === li && (end === 0 ? s2 <= 1 : s2 >= pts.length - 3),
-      );
-      if (best) {
+      )) {
         addSplit(best.li, best.si, best.t);
         extraEdges.push({ li, vi: end, to: { li: best.li, si: best.si, t: best.t } });
       }
@@ -302,6 +304,39 @@ export function route(g, A, B) {
   }
   const lines = legs.map((x) => x.line).filter((l) => l != null);
   return { coords, length, seconds: best.s, lines, legs };
+}
+
+/**
+ * Route through stops in order: points = [A, stop1, ..., B], each a snapToGraph() result.
+ * Returns {coords, length, seconds, legs, parts:[{coords, length, seconds}]}, or
+ * {failed: i} when points[i] -> points[i+1] don't connect.
+ */
+export function routeVia(g, points) {
+  const out = { coords: [], length: 0, seconds: 0, legs: [], parts: [] };
+  for (let i = 0; i + 1 < points.length; i++) {
+    const r = route(g, points[i], points[i + 1]);
+    if (!r) return { failed: i };
+    out.coords.push(...(i ? r.coords.slice(1) : r.coords));
+    out.length += r.length;
+    out.seconds += r.seconds;
+    out.legs.push(...r.legs);
+    out.parts.push({ coords: r.coords, length: r.length, seconds: r.seconds });
+  }
+  return out;
+}
+
+/**
+ * Where a new stop P fits best among points = [A, ..., B]: the index to insert it at
+ * (1..points.length-1) that adds the least walking time. Unconnected legs cost Infinity.
+ */
+export function bestInsertion(g, points, P) {
+  const secs = (a, b) => route(g, a, b)?.seconds ?? Infinity;
+  let best = { i: points.length - 1, cost: Infinity };
+  for (let i = 1; i < points.length; i++) {
+    const cost = secs(points[i - 1], P) + secs(P, points[i]) - secs(points[i - 1], points[i]);
+    if (cost < best.cost || (!isFinite(best.cost) && !isFinite(cost) && i === points.length - 1)) best = { i, cost };
+  }
+  return best.i;
 }
 
 /**
