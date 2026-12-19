@@ -1,0 +1,259 @@
+// "New trip" screen: import a CalTopo GeoJSON, pick the area and detail, save everything on-device.
+
+import { maplibregl } from './maplibre-setup.js';
+import { normalizeGeoJSON, summarize } from './geojson.js';
+import { bboxOf, padBbox, tileCount } from './geo.js';
+import { appSettings, resolveBasemapUrl } from './sources.js';
+import { buildStyle } from './style.js';
+import { extractPMTiles, extractXYZ, isPMTilesUrl } from './extract.js';
+import { PMTilesWriter, BlobSource, TileType, Compression } from './pmtiles-writer.js';
+import { openSink, writeJSON, getFile, deleteTrip } from './opfs.js';
+import { DemSampler } from './dem.js';
+import { PMTiles } from 'pmtiles';
+import { h, esc, formatBytes } from './ui.js';
+import { openSettings } from './settings.js';
+
+const PROTOMAPS_ATTRIBUTION =
+  '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
+
+// Rough average tile sizes, only for the estimate shown before saving.
+const VECTOR_BYTES = (z) => (z <= 10 ? 45e3 : z <= 13 ? 30e3 : z === 14 ? 25e3 : 18e3);
+const TERRAIN_BYTES = 75e3;
+const TERRAIN_MIN_ZOOM = 6;
+
+export async function openImporter(root) {
+  document.title = 'New trip';
+  root.innerHTML = '';
+  const page = h(`
+    <div class="page">
+      <header><a class="btn round" href="#/" aria-label="Back">‹</a><h2>New trip</h2>
+        <button class="btn round" data-x="settings" aria-label="Settings">⚙︎</button></header>
+      <section class="step1">
+        <label class="file-drop">
+          <input type="file" accept=".json,.geojson,application/geo+json,application/json">
+          <b>Choose a GeoJSON file</b>
+          <span>In CalTopo: Export › GeoJSON. Lines become routable trails; markers become waypoints.</span>
+        </label>
+        <p class="error hidden"></p>
+      </section>
+      <section class="step2 hidden">
+        <label>Trip name <input name="name" type="text" maxlength="60"></label>
+        <p class="muted summary"></p>
+        <div class="preview-map" id="preview"></div>
+        <div class="grid2">
+          <label>Margin around the trip <output data-o="pad"></output>
+            <input name="pad" type="range" min="0" max="10" step="0.5" value="1.5"></label>
+          <label>Basemap detail
+            <select name="maxzoom">
+              <option value="12">Low (z12)</option><option value="13">Medium (z13)</option>
+              <option value="14" selected>High (z14)</option><option value="15">Full (z15)</option>
+            </select></label>
+          <label>Terrain detail (hillshade, contours, elevation)
+            <select name="demzoom">
+              <option value="10">Low (~120 m)</option><option value="11">Medium (~60 m)</option>
+              <option value="12" selected>High (~30 m)</option><option value="13">Very high (~15 m)</option>
+            </select></label>
+          <div class="checks">
+            <label class="check"><input name="useBasemap" type="checkbox" checked> Basemap (roads, trails, names)</label>
+            <label class="check"><input name="useTerrain" type="checkbox" checked> Terrain</label>
+          </div>
+        </div>
+        <p class="estimate"></p>
+        <p class="error hidden"></p>
+        <div class="row end"><button class="btn primary" data-x="save">Save trip for offline use</button></div>
+      </section>
+      <section class="step3 hidden">
+        <h3>Saving…</h3>
+        <p class="phase"></p>
+        <progress max="1" value="0"></progress>
+        <p class="muted">Keep the app open until this finishes.</p>
+        <div class="row end"><button class="btn" data-x="cancel">Cancel</button></div>
+      </section>
+    </div>`);
+  root.append(page);
+  const $ = (s) => page.querySelector(s);
+  page.querySelector('[data-x=settings]').onclick = () => openSettings({ onSave: () => location.reload() });
+
+  let fc = null;
+  let baseBbox = null;
+  let map = null;
+  let basemapUrl = null;
+  const settings = appSettings();
+
+  const bbox = () => padBbox(baseBbox, Number($('[name=pad]').value));
+
+  function estimate() {
+    const b = bbox();
+    const maxZ = Number($('[name=maxzoom]').value);
+    const demZ = Number($('[name=demzoom]').value);
+    let bytes = 0;
+    if ($('[name=useBasemap]').checked) for (let z = 0; z <= maxZ; z++) bytes += tileCount(b, z, z) * VECTOR_BYTES(z);
+    if ($('[name=useTerrain]').checked) bytes += tileCount(b, TERRAIN_MIN_ZOOM, demZ) * TERRAIN_BYTES;
+    return bytes;
+  }
+
+  function refresh() {
+    $('[data-o=pad]').textContent = `${$('[name=pad]').value} km`;
+    $('.estimate').textContent = `Estimated download: about ${formatBytes(estimate())}.`;
+    if (map?.getSource('bbox')) map.getSource('bbox').setData(bboxPolygon(bbox()));
+  }
+  page.querySelectorAll('.step2 input, .step2 select').forEach((el) => el.addEventListener('input', refresh));
+
+  $('input[type=file]').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const err = $('.step1 .error');
+    try {
+      fc = normalizeGeoJSON(await file.text());
+      if (!fc.features.length) throw new Error('No points, lines or areas found in this file.');
+      baseBbox = bboxOf(fc);
+    } catch (e) {
+      err.textContent = `Couldn't read that file: ${e.message}`;
+      err.classList.remove('hidden');
+      return;
+    }
+    err.classList.add('hidden');
+    $('.step1').classList.add('hidden');
+    $('.step2').classList.remove('hidden');
+    $('[name=name]').value = file.name.replace(/\.(geo)?json$/i, '').replace(/[_-]+/g, ' ');
+    const s = summarize(fc);
+    $('.summary').textContent = `${s.line} line${s.line === 1 ? '' : 's'}, ${s.point} waypoint${s.point === 1 ? '' : 's'}${s.area ? `, ${s.area} area${s.area === 1 ? '' : 's'}` : ''}.`;
+    refresh();
+    await showPreview();
+  };
+
+  async function showPreview() {
+    try {
+      basemapUrl = await resolveBasemapUrl(settings.basemapUrl, bbox());
+    } catch (e) {
+      showError(e.message);
+      $('[name=useBasemap]').checked = false;
+      $('[name=useBasemap]').disabled = true;
+      refresh();
+    }
+    const terrain = settings.terrainUrl;
+    const style = await buildStyle({
+      basemap: basemapUrl ? { url: `pmtiles://${basemapUrl}`, attribution: PROTOMAPS_ATTRIBUTION } : null,
+      dem: isPMTilesUrl(terrain) ? { url: `pmtiles://${terrain}`, maxzoom: 15 } : { tiles: terrain, maxzoom: 15, attribution: settings.terrainAttribution },
+      contours: null,
+      units: 'metric',
+    });
+    map = new maplibregl.Map({ container: $('#preview'), style, bounds: bbox(), fitBoundsOptions: { padding: 16 }, attributionControl: { compact: true } });
+    map.on('load', () => {
+      map.addSource('bbox', { type: 'geojson', data: bboxPolygon(bbox()) });
+      map.addSource('trip', { type: 'geojson', data: fc });
+      map.addLayer({ id: 'bbox', type: 'line', source: 'bbox', paint: { 'line-color': '#1565c0', 'line-width': 2, 'line-dasharray': [3, 2] } });
+      map.addLayer({ id: 'lines', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], paint: { 'line-color': ['get', 'color'], 'line-width': 3 } });
+      map.addLayer({ id: 'pts', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 5, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+    });
+    map.on('error', (e) => console.warn('preview map:', e.error?.message || e));
+  }
+
+  function showError(msg) {
+    const el = $('.step2 .error');
+    el.textContent = msg;
+    el.classList.toggle('hidden', !msg);
+  }
+
+  $('[data-x=save]').onclick = async () => {
+    showError('');
+    const name = $('[name=name]').value.trim() || 'Trip';
+    let useBasemap = $('[name=useBasemap]').checked && !!basemapUrl;
+    if (useBasemap) {
+      try {
+        basemapUrl = await resolveBasemapUrl(settings.basemapUrl, bbox()); // margin may have changed
+      } catch (e) {
+        return showError(`${e.message} Untick Basemap to save terrain only.`);
+      }
+    }
+    const useTerrain = $('[name=useTerrain]').checked;
+    const est = estimate();
+    try {
+      await navigator.storage.persist?.();
+      const { quota, usage } = (await navigator.storage.estimate?.()) || {};
+      if (quota && est > (quota - usage) * 0.9)
+        return showError(`Not enough space: needs about ${formatBytes(est)}, ${formatBytes(quota - usage)} free. Use less margin or detail.`);
+    } catch {
+      /* estimate is best-effort */
+    }
+    await save({ name, useBasemap, useTerrain, maxZoom: Number($('[name=maxzoom]').value), demZoom: Number($('[name=demzoom]').value) });
+  };
+
+  async function save({ name, useBasemap, useTerrain, maxZoom, demZoom }) {
+    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'trip'}-${Date.now().toString(36)}`;
+    const b = bbox();
+    const ctrl = new AbortController();
+    const sinks = [];
+    $('.step2').classList.add('hidden');
+    $('.step3').classList.remove('hidden');
+    const phase = $('.phase');
+    const bar = $('progress');
+    const progress = (label) => (p) => {
+      phase.textContent = p.phase === 'index' ? `${label}: finding tiles…` : `${label}: ${p.tiles ?? p.done} ${p.tiles != null ? 'tiles' : `of ${p.total} tiles`}${p.tiles != null ? ` (${formatBytes(p.done)} of ${formatBytes(p.total)})` : ''}`;
+      bar.value = p.total ? p.done / p.total : 0;
+    };
+    $('[data-x=cancel]').onclick = () => ctrl.abort();
+
+    const meta = { id, name, createdAt: new Date().toISOString(), bbox: b, version: 1 };
+    try {
+      if (useBasemap) {
+        const sink = await openSink(id, 'basemap.pmtiles');
+        sinks.push(sink);
+        const w = new PMTilesWriter(sink);
+        const info = await extractPMTiles(basemapUrl, b, 0, maxZoom, w, { signal: ctrl.signal, onProgress: progress('Basemap') }).catch((e) => {
+          if (e instanceof TypeError && !ctrl.signal.aborted)
+            throw new Error(`couldn't read the basemap at ${new URL(basemapUrl).host}. Check you're online and that the server allows CORS range requests.`);
+          throw e;
+        });
+        phase.textContent = 'Basemap: writing index…';
+        const size = await w.finish({ tileType: info.tileType, tileCompression: info.tileCompression, bounds: b, metadata: { attribution: PROTOMAPS_ATTRIBUTION, source: basemapUrl } });
+        meta.basemap = { file: 'basemap.pmtiles', minZoom: info.minZoom, maxZoom: info.maxZoom, bytes: size, source: basemapUrl, attribution: PROTOMAPS_ATTRIBUTION };
+      }
+      if (useTerrain) {
+        const src = settings.terrainUrl;
+        const sink = await openSink(id, 'terrain.pmtiles');
+        sinks.push(sink);
+        const w = new PMTilesWriter(sink);
+        const opts = { signal: ctrl.signal, onProgress: progress('Terrain') };
+        const info = isPMTilesUrl(src)
+          ? await extractPMTiles(src, b, TERRAIN_MIN_ZOOM, demZoom, w, opts)
+          : await extractXYZ(src, b, TERRAIN_MIN_ZOOM, demZoom, w, opts);
+        phase.textContent = 'Terrain: writing index…';
+        const size = await w.finish({ tileType: info.tileType ?? TileType.Png, tileCompression: info.tileCompression ?? Compression.None, bounds: b, metadata: { attribution: settings.terrainAttribution, source: src } });
+        meta.terrain = { file: 'terrain.pmtiles', minZoom: info.minZoom, maxZoom: info.maxZoom, bytes: size, source: src, attribution: settings.terrainAttribution };
+
+        phase.textContent = 'Adding elevations to paths and waypoints…';
+        const dem = new DemSampler(new PMTiles(new BlobSource(await getFile(id, 'terrain.pmtiles'), `${id}/terrain-import`)), info.maxZoom);
+        for (const f of fc.features) {
+          if (f.properties.kind === 'line') await dem.annotate(f.geometry.coordinates);
+          else if (f.properties.kind === 'point') await dem.annotate([f.geometry.coordinates]);
+        }
+      }
+      phase.textContent = 'Saving trip…';
+      await writeJSON(id, 'trip.json', { features: fc });
+      meta.counts = summarize(fc);
+      meta.bytes = (meta.basemap?.bytes || 0) + (meta.terrain?.bytes || 0);
+      await writeJSON(id, 'meta.json', meta); // written last: its presence marks a complete trip
+      location.hash = `#/trip/${id}`;
+    } catch (e) {
+      sinks.forEach((s) => s.abort());
+      await deleteTrip(id).catch(() => {});
+      $('.step3').classList.add('hidden');
+      $('.step2').classList.remove('hidden');
+      showError(ctrl.signal.aborted ? 'Cancelled.' : `Saving failed: ${e.message}`);
+      console.error(e);
+    }
+  }
+
+  return () => map?.remove();
+}
+
+function bboxPolygon(b) {
+  return {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Polygon', coordinates: [[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]]] },
+  };
+}
+
+export { esc };

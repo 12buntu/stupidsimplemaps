@@ -1,0 +1,76 @@
+// App entry: routing between the trip list, the importer and a trip's map.
+import { listTrips, deleteTrip } from './opfs.js';
+import { h, esc, formatBytes } from './ui.js';
+import { loadConfig } from './sources.js';
+
+const root = document.getElementById('app');
+let cleanup = null;
+
+async function render() {
+  cleanup?.();
+  cleanup = null;
+  const hash = location.hash || '#/';
+  try {
+    if (hash.startsWith('#/trip/')) {
+      const { openTrip } = await import('./mapview.js');
+      cleanup = await openTrip(root, decodeURIComponent(hash.slice(7)));
+    } else if (hash === '#/new') {
+      const { openImporter } = await import('./importer.js');
+      cleanup = await openImporter(root);
+    } else {
+      await renderList();
+    }
+  } catch (e) {
+    console.error(e);
+    root.innerHTML = '';
+    root.append(h(`<div class="page"><header><a class="btn round" href="#/">‹</a><h2>Something went wrong</h2></header><p class="error">${esc(e.message)}</p></div>`));
+  }
+}
+
+async function renderList() {
+  document.title = 'Stupid Simple Maps';
+  const trips = await listTrips();
+  const est = await navigator.storage.estimate?.().catch(() => null);
+  const persisted = await navigator.storage.persisted?.().catch(() => false);
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  root.innerHTML = '';
+  const page = h(`
+    <div class="page">
+      <header><h2>Stupid Simple Maps</h2></header>
+      ${ios && !standalone ? `<p class="hint">Install first: tap <b>Share</b> › <b>Add to Home Screen</b>. Trips saved in Safari and in the installed app are kept separately, and the installed app keeps them more reliably.</p>` : ''}
+      <ul class="trips">
+        ${trips.map((t) => `
+          <li data-id="${esc(t.id)}">
+            <a href="#/trip/${encodeURIComponent(t.id)}" class="${t.broken ? 'disabled' : ''}">
+              <b>${esc(t.name)}</b>
+              <span>${t.broken ? 'Did not finish saving' : `${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}`}</span>
+            </a>
+            <button class="btn small" data-x="del" aria-label="Delete">Delete</button>
+          </li>`).join('')}
+      </ul>
+      ${trips.length ? '' : '<p class="muted">No trips yet. Export a map from CalTopo as GeoJSON, then add it here. Everything is saved on this device and works offline.</p>'}
+      <div class="row"><a class="btn primary" href="#/new">+ New trip</a></div>
+      <p class="muted small">${est ? `Using ${formatBytes(est.usage)} of ${formatBytes(est.quota)} available.` : ''} ${persisted ? 'Storage is persistent.' : 'Storage may be cleared by the system if space runs low.'}</p>
+    </div>`);
+  page.querySelectorAll('[data-x=del]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (btn.dataset.confirm) {
+        await deleteTrip(btn.closest('li').dataset.id);
+        renderList();
+      } else {
+        btn.dataset.confirm = '1';
+        btn.textContent = 'Tap again to delete';
+        btn.classList.add('danger');
+      }
+    };
+  });
+  root.append(page);
+}
+
+window.addEventListener('hashchange', render);
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW registration failed', e));
+}
+loadConfig().then(render);

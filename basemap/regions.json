@@ -1,0 +1,8 @@
+[
+  {
+    "id": "nc-va",
+    "name": "North Carolina + Virginia (Boone, Blue Ridge, Shenandoah)",
+    "bbox": [-84.4, 33.8, -75.2, 39.5],
+    "maxzoom": 15
+  }
+]

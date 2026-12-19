@@ -1,0 +1,26 @@
+{
+  "name": "stupidsimplemaps",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline hiking maps for iPhone: import a CalTopo GeoJSON, save the region on-device, navigate offline.",
+  "license": "MPL-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "serve": "node scripts/serve.mjs dist",
+    "dev": "node scripts/build.mjs && node scripts/serve.mjs dist",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "maplibre-contour": "^0.2.0",
+    "maplibre-gl": "^6.23.0",
+    "pmtiles": "^4.5.0"
+  },
+  "devDependencies": {
+    "@protomaps/basemaps": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
