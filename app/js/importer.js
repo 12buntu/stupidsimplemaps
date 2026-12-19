@@ -14,6 +14,7 @@ import { readNetwork } from './network.js';
 import { PMTiles } from 'pmtiles';
 import { h, esc, formatBytes } from './ui.js';
 import { openSettings } from './settings.js';
+import { readShareSettings } from './share.js';
 
 const PROTOMAPS_ATTRIBUTION =
   '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
@@ -25,14 +26,26 @@ const TERRAIN_MIN_ZOOM = 6;
 const TRAILS_BYTES = 4e3;
 const TRAILS_MIN_ZOOM = 8;
 
-export async function openImporter(root) {
-  document.title = 'New trip';
+/**
+ * @param shared  optional { geojson, link } from a share link: skips the file step and starts
+ *                from the sender's area and detail.
+ */
+export async function openImporter(root, shared = null) {
+  document.title = shared ? 'Shared trip' : 'New trip';
   root.innerHTML = '';
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const page = h(`
     <div class="page">
-      <header><a class="btn round" href="#/" aria-label="Back">‹</a><h2>New trip</h2>
+      <header><a class="btn round" href="#/" aria-label="Back">‹</a><h2>${shared ? 'Shared trip' : 'New trip'}</h2>
         <button class="btn round" data-x="settings" aria-label="Settings">⚙︎</button></header>
-      <section class="step1">
+      ${shared && ios && !standalone ? `
+      <div class="hint handoff">
+        <p><b>Want it in the installed app?</b> Safari and the Home Screen app keep separate trips. Copy this link, open the app (or add it: <b>Share</b> › <b>Add to Home Screen</b>), then tap <b>Add shared trip</b>.</p>
+        <div class="row"><button class="btn" data-x="copy">Copy trip link</button></div>
+        <p class="muted small">Or save it right here in Safari. It works offline too, but Safari may clear it if you don’t open it for a few weeks.</p>
+      </div>` : ''}
+      <section class="step1${shared ? ' hidden' : ''}">
         <label class="file-drop">
           <input type="file" accept=".json,.geojson,application/geo+json,application/json">
           <b>Choose a GeoJSON file</b>
@@ -106,28 +119,72 @@ export async function openImporter(root) {
   }
   page.querySelectorAll('.step2 input, .step2 select').forEach((el) => el.addEventListener('input', refresh));
 
+  // A GeoJSON from a file or a share link. Its "ssm" member, when present, carries the sender's
+  // area, detail and layers; they become the starting choices.
+  async function load(raw, fallbackName) {
+    fc = normalizeGeoJSON(raw);
+    if (!fc.features.length) throw new Error('No points, lines or areas found.');
+    const preset = readShareSettings(raw);
+    baseBbox = bboxOf(fc);
+    if (preset) {
+      const r = preset.region;
+      baseBbox = [Math.min(r[0], baseBbox[0]), Math.min(r[1], baseBbox[1]), Math.max(r[2], baseBbox[2]), Math.max(r[3], baseBbox[3])];
+      $('[name=pad]').value = '0';
+      if (preset.basemapZoom) $('[name=maxzoom]').value = String(preset.basemapZoom);
+      else $('[name=useBasemap]').checked = false;
+      if (preset.terrainZoom) $('[name=demzoom]').value = String(preset.terrainZoom);
+      else $('[name=useTerrain]').checked = false;
+      $('[name=useTrails]').checked = preset.trails;
+    }
+    $('.step1').classList.add('hidden');
+    $('.step2').classList.remove('hidden');
+    $('[name=name]').value = (typeof raw.name === 'string' && raw.name.trim()) || fallbackName;
+    const s = summarize(fc);
+    $('.summary').textContent = `${s.line} line${s.line === 1 ? '' : 's'}, ${s.point} waypoint${s.point === 1 ? '' : 's'}${s.area ? `, ${s.area} area${s.area === 1 ? '' : 's'}` : ''}.${preset ? ' Area and detail start as the sender saved them.' : ''}`;
+    refresh();
+    await showPreview();
+  }
+
   $('input[type=file]').onchange = async (ev) => {
     const file = ev.target.files[0];
     if (!file) return;
     const err = $('.step1 .error');
+    let raw;
     try {
-      fc = normalizeGeoJSON(await file.text());
-      if (!fc.features.length) throw new Error('No points, lines or areas found in this file.');
-      baseBbox = bboxOf(fc);
+      raw = JSON.parse(await file.text());
+      normalizeGeoJSON(raw); // throws early on files that aren't GeoJSON
     } catch (e) {
       err.textContent = `Couldn't read that file: ${e.message}`;
       err.classList.remove('hidden');
       return;
     }
-    err.classList.add('hidden');
-    $('.step1').classList.add('hidden');
-    $('.step2').classList.remove('hidden');
-    $('[name=name]').value = file.name.replace(/\.(geo)?json$/i, '').replace(/[_-]+/g, ' ');
-    const s = summarize(fc);
-    $('.summary').textContent = `${s.line} line${s.line === 1 ? '' : 's'}, ${s.point} waypoint${s.point === 1 ? '' : 's'}${s.area ? `, ${s.area} area${s.area === 1 ? '' : 's'}` : ''}.`;
-    refresh();
-    await showPreview();
+    try {
+      await load(raw, file.name.replace(/\.(geo)?json$/i, '').replace(/[_-]+/g, ' '));
+      err.classList.add('hidden');
+    } catch (e) {
+      err.textContent = `Couldn't read that file: ${e.message}`;
+      err.classList.remove('hidden');
+    }
   };
+
+  if (shared) {
+    const copy = $('[data-x=copy]');
+    if (copy) copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(shared.link);
+        copy.textContent = 'Copied. Now open the app';
+      } catch {
+        copy.textContent = 'Couldn’t copy: copy the address bar instead';
+      }
+    };
+    load(shared.geojson, 'Shared trip').catch((e) => {
+      $('.step1').classList.remove('hidden');
+      $('.step2').classList.add('hidden');
+      const err = $('.step1 .error');
+      err.textContent = `Couldn't open the shared trip: ${e.message}`;
+      err.classList.remove('hidden');
+    });
+  }
 
   async function showPreview() {
     try {
@@ -171,11 +228,14 @@ export async function openImporter(root) {
   $('[data-x=save]').onclick = async () => {
     showError('');
     const name = $('[name=name]').value.trim() || 'Trip';
-    let useBasemap = $('[name=useBasemap]').checked && !!basemapUrl;
-    let useTrails = $('[name=useTrails]').checked && !!trailsUrl;
+    // Resolved again here (not only in the preview): the margin may have changed, and a quick tap
+    // can come before the preview has looked the region up.
+    let useBasemap = $('[name=useBasemap]').checked;
+    let useTrails = $('[name=useTrails]').checked;
     if (useBasemap || useTrails) {
       try {
-        ({ url: basemapUrl, trails: trailsUrl } = await resolveRegion(settings.basemapUrl, bbox())); // margin may have changed
+        ({ url: basemapUrl, trails: trailsUrl } = await resolveRegion(settings.basemapUrl, bbox()));
+        useBasemap &&= !!basemapUrl;
         useTrails &&= !!trailsUrl;
       } catch (e) {
         return showError(`${e.message} Untick Basemap and Trails to save terrain only.`);
