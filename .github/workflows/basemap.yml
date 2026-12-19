@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '17 9 2 * *' # monthly, the 2nd at 09:17 UTC
   workflow_dispatch:
+    inputs:
+      staging:
+        description: 'Test run: upload under staging/ and write staging/regions.json (the app keeps using the live index)'
+        type: boolean
+        default: false
+      trails_only:
+        description: 'Rebuild only the trail layers; keep the current basemap extracts from the live index'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +31,8 @@ env:
   R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
   R2_BUCKET: ${{ vars.R2_BUCKET }}
   R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+  PREFIX: ${{ inputs.staging && 'staging/' || '' }}
+  TRAILS_ONLY: ${{ inputs.trails_only && '1' || '' }}
 
 jobs:
   extract:
@@ -42,6 +53,15 @@ jobs:
           tar -xzf /tmp/pmtiles.tgz -C /usr/local/bin pmtiles
           pmtiles version
 
+      - name: Install trail tools (osmium, tippecanoe, pyosmium)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool tippecanoe
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q osmium
+          osmium --version | head -1
+          tippecanoe --version
+
       - name: Find newest planet build
         run: |
           KEY=$(curl -sSf https://build-metadata.protomaps.dev/builds.json | jq -r '[.[].key | select(test("^[0-9]{8}\\.pmtiles$"))] | sort | last')
@@ -53,25 +73,57 @@ jobs:
         run: |
           set -euo pipefail
           s3() { aws s3 --endpoint-url "$R2_ENDPOINT" "$@"; }
+          if [ -n "$TRAILS_ONLY" ]; then curl -sSf "$R2_PUBLIC_URL/regions.json" > live.json; else echo '[]' > live.json; fi
           echo '[]' > index.json
           while read -r row; do
             ID=$(jq -r .id <<<"$row")
             BBOX=$(jq -r '.bbox | join(",")' <<<"$row")
             MAXZ=$(jq -r '.maxzoom // 15' <<<"$row")
-            FILE="$ID-$BUILD.pmtiles"
-            pmtiles extract "https://build.protomaps.com/$BUILD_KEY" "$FILE" --bbox="$BBOX" --maxzoom="$MAXZ" --download-threads=8
-            s3 cp "$FILE" "s3://$R2_BUCKET/$FILE" --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable"
-            jq --argjson r "$row" --arg url "$R2_PUBLIC_URL/$FILE" --arg build "$BUILD" --argjson bytes "$(stat -c %s "$FILE")" \
-              '. + [$r + {url: $url, build: $build, bytes: $bytes}]' index.json > index.tmp && mv index.tmp index.json
-            rm "$FILE"
+            entry="$row"
+
+            # Basemap: Protomaps extract (or the current one, for a trails-only run).
+            if [ -n "$TRAILS_ONLY" ]; then
+              entry=$(jq -c --argjson r "$row" --arg id "$ID" '(.[] | select(.id == $id) | {url, build, bytes}) as $b | $r + $b' live.json)
+              [ -n "$entry" ] || { echo "::error::$ID is not in the live index; run without trails_only first"; exit 1; }
+            else
+              FILE="$ID-$BUILD.pmtiles"
+              pmtiles extract "https://build.protomaps.com/$BUILD_KEY" "$FILE" --bbox="$BBOX" --maxzoom="$MAXZ" --download-threads=8
+              s3 cp "$FILE" "s3://$R2_BUCKET/$PREFIX$FILE" --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable"
+              entry=$(jq -c --arg url "$R2_PUBLIC_URL/$PREFIX$FILE" --arg build "$BUILD" --argjson bytes "$(stat -c %s "$FILE")" \
+                '. + {url: $url, build: $build, bytes: $bytes}' <<<"$row")
+              rm "$FILE"
+            fi
+
+            # Trails: OSM paths + hiking routes from Geofabrik state extracts, plus USFS/NPS
+            # segments OSM lacks. Best-effort: a failure here keeps the basemap and skips trails.
+            if jq -e '.osm | length > 0' <<<"$row" >/dev/null; then
+              if PYTHON=/tmp/venv/bin/python bash basemap/build-trails.sh "$row" trails.pmtiles < /dev/null; then
+                TBUILD=$(date -u +%Y%m%d)
+                TFILE="$ID-trails-$TBUILD.pmtiles"
+                s3 cp trails.pmtiles "s3://$R2_BUCKET/$PREFIX$TFILE" --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable"
+                entry=$(jq -c --arg url "$R2_PUBLIC_URL/$PREFIX$TFILE" --argjson bytes "$(stat -c %s trails.pmtiles)" \
+                  '. + {trails: $url, trails_bytes: $bytes}' <<<"$entry")
+                echo "::notice::$ID trails: $(stat -c %s trails.pmtiles) bytes"
+              else
+                echo "::warning::$ID: trail layer failed, publishing the basemap without trails"
+              fi
+              rm -f trails.pmtiles
+            fi
+
+            jq --argjson e "$entry" '. + [$e | del(.osm)]' index.json > index.tmp && mv index.tmp index.json
           done < <(jq -c '.[]' basemap/regions.json)
-          s3 cp index.json "s3://$R2_BUCKET/regions.json" --content-type application/json --cache-control "public, max-age=300"
+          s3 cp index.json "s3://$R2_BUCKET/${PREFIX}regions.json" --content-type application/json --cache-control "public, max-age=300"
           cat index.json
 
       - name: Remove old extracts (keep current + previous per region)
+        if: ${{ !inputs.staging }}
         run: |
           for ID in $(jq -r '.[].id' basemap/regions.json); do
             aws s3 --endpoint-url "$R2_ENDPOINT" ls "s3://$R2_BUCKET/" | awk '{print $4}' | grep -E "^$ID-[0-9]{8}\.pmtiles$" | sort | head -n -2 | while read -r OLD; do
+              echo "deleting $OLD"
+              aws s3 --endpoint-url "$R2_ENDPOINT" rm "s3://$R2_BUCKET/$OLD"
+            done
+            aws s3 --endpoint-url "$R2_ENDPOINT" ls "s3://$R2_BUCKET/" | awk '{print $4}' | grep -E "^$ID-trails-[0-9]{8}\.pmtiles$" | sort | head -n -2 | while read -r OLD; do
               echo "deleting $OLD"
               aws s3 --endpoint-url "$R2_ENDPOINT" rm "s3://$R2_BUCKET/$OLD"
             done
