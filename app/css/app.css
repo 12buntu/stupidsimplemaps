@@ -112,12 +112,14 @@ progress::-moz-progress-bar { background: var(--ember); }
 
 /* Trip map: hard corners */
 .trip { position: fixed; inset: 0; --r: 0px; }
-#map { position: absolute; inset: 0; background: var(--dots); }
+/* Keep the map out from under the status bar: iOS 26+ draws its own blur/fade over whatever sits
+   behind the status bar in Home Screen apps, which smeared the top of the map. Behind it now is plain page colour. */
+#map { position: absolute; top: var(--safe-top); left: 0; right: 0; bottom: 0; background: var(--dots); }
 .topbar { position: absolute; top: calc(8px + var(--safe-top)); left: 8px; right: 8px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .topbar > * { pointer-events: auto; }
 .topbar .title { flex: 1; text-align: center; font-weight: 600; background: var(--card); border: 1px solid var(--line);
   border-radius: calc(var(--r) * 1.4); padding: 4px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.trip .maplibregl-ctrl-top-right { top: calc(60px + var(--safe-top)); }
+.trip .maplibregl-ctrl-top-right { top: 60px; } /* #map already starts below the status bar */
 .trip .maplibregl-ctrl-group { border-radius: var(--r); background: var(--card); }
 .timer-chip { position: absolute; top: calc(60px + var(--safe-top)); left: 50%; transform: translateX(-50%); font: 600 15px var(--mono);
   color: var(--card); background: var(--ember); border: 0; border-radius: calc(var(--r) * 1.4); padding: 5px 12px; box-shadow: 0 1px 4px rgba(24, 61, 43, .3); }
