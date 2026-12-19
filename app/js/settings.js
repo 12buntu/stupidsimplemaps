@@ -48,8 +48,8 @@ export function openSettings({ trip, prefs, onSave }) {
         <fieldset>
           <legend>Map data sources (used when saving a new trip)</legend>
           <label>Basemap PMTiles URL
-            <input name="basemapUrl" type="url" placeholder="auto" value="${src.basemapUrl === 'auto' ? '' : esc(src.basemapUrl)}">
-            <small>Empty = newest Protomaps daily build. For regular use, host a copy (e.g. Cloudflare R2) and paste its URL here.</small></label>
+            <input name="basemapUrl" type="url" placeholder="https://…/basemap.pmtiles" value="${esc(src.basemapUrl)}">
+            <small>A Protomaps PMTiles file on a host that allows CORS range requests (e.g. your own Cloudflare R2 bucket). Empty = terrain only.</small></label>
           <label>Terrain tiles (terrarium PNG, XYZ template or .pmtiles URL)
             <input name="terrainUrl" type="url" value="${esc(src.terrainUrl)}"></label>
         </fieldset>
@@ -66,7 +66,7 @@ export function openSettings({ trip, prefs, onSave }) {
     if (dlg.returnValue === 'save') {
       const f = new FormData(dlg.querySelector('form'));
       saveAppSettings({
-        basemapUrl: (f.get('basemapUrl') || '').trim() || 'auto',
+        basemapUrl: (f.get('basemapUrl') || '').trim(),
         terrainUrl: (f.get('terrainUrl') || '').trim() || DEFAULTS.terrainUrl,
         terrainAttribution: src.terrainAttribution,
       });

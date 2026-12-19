@@ -37,7 +37,7 @@ Set in **Settings** (⚙︎). Defaults:
 
 | Layer | Default | Notes |
 |---|---|---|
-| Basemap | newest [Protomaps daily build](https://docs.protomaps.com/basemaps/downloads) | Protomaps discourages hotlinking the daily builds, and they're deleted after about a week. For regular use, copy a build (or a regional extract) to your own bucket, e.g. Cloudflare R2 with CORS + range requests, and paste its URL. |
+| Basemap | none: set it once in Settings | A Protomaps-schema `.pmtiles` file on a host that allows CORS range requests. The [Protomaps daily builds](https://docs.protomaps.com/basemaps/downloads) don't send CORS headers (and are deleted after about a week), so copy a build or a regional extract to your own bucket, e.g. Cloudflare R2. Without a basemap, trips save terrain only. |
 | Terrain | `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png` | Open data on AWS, CORS-enabled. A terrarium `.pmtiles` URL works too. |
 
 Map data © OpenStreetMap contributors (via Protomaps). Never point this at the public OSM tile servers.

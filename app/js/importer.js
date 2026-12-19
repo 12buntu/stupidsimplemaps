@@ -126,7 +126,10 @@ export async function openImporter(root) {
     try {
       basemapUrl = await resolveBasemapUrl(settings.basemapUrl);
     } catch (e) {
-      showError(`${e.message} You can still save terrain only.`);
+      showError(e.message);
+      $('[name=useBasemap]').checked = false;
+      $('[name=useBasemap]').disabled = true;
+      refresh();
     }
     const terrain = settings.terrainUrl;
     const style = await buildStyle({
@@ -190,7 +193,11 @@ export async function openImporter(root) {
         const sink = await openSink(id, 'basemap.pmtiles');
         sinks.push(sink);
         const w = new PMTilesWriter(sink);
-        const info = await extractPMTiles(basemapUrl, b, 0, maxZoom, w, { signal: ctrl.signal, onProgress: progress('Basemap') });
+        const info = await extractPMTiles(basemapUrl, b, 0, maxZoom, w, { signal: ctrl.signal, onProgress: progress('Basemap') }).catch((e) => {
+          if (e instanceof TypeError && !ctrl.signal.aborted)
+            throw new Error(`couldn't read the basemap at ${new URL(basemapUrl).host}. Check you're online and that the server allows CORS range requests.`);
+          throw e;
+        });
         phase.textContent = 'Basemap: writing index…';
         const size = await w.finish({ tileType: info.tileType, tileCompression: info.tileCompression, bounds: b, metadata: { attribution: PROTOMAPS_ATTRIBUTION, source: basemapUrl } });
         meta.basemap = { file: 'basemap.pmtiles', minZoom: info.minZoom, maxZoom: info.maxZoom, bytes: size, source: basemapUrl, attribution: PROTOMAPS_ATTRIBUTION };
