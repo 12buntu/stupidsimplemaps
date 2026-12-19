@@ -138,3 +138,43 @@ test('trail labels fall back to the route name, then the kind', () => {
   assert.equal(trailLabel({ kind: 'track' }), 'Track');
   assert.equal(trailLabel({}), 'Unnamed trail');
 });
+
+test('a drawn line traced along a mapped trail: one route, no zigzag, names once', async () => {
+  const { trimNetwork, mergeOverlaps } = await import('../app/js/network.js');
+  const { viaNames } = await import('../app/js/graph.js');
+  const M = 0.001;
+  // Mapped trail along y=0, and a drawn line along it 5 m off (wobbling), from x=0 to x=10M.
+  const trail = { id: 't1-0', props: { name: 'Appalachian Trail' }, coords: Array.from({ length: 21 }, (_, i) => [i * 0.5 * M, 0, 100]) };
+  const side = { id: 't2-0', props: { name: 'Side Trail' }, coords: [[5 * M, 0, 100], [5 * M, 3 * M, 100]] };
+  const drawn = [{ id: 'day3', coords: Array.from({ length: 21 }, (_, i) => [i * 0.5 * M, (i % 2 ? 1 : -1) * 0.00004, 100]) }];
+  const net = trimNetwork([trail, side], drawn);
+  // The overlapping trail is gone; the side trail stays and still reaches the drawn line.
+  assert.ok(!net.some((l) => l.id.startsWith('t1-0')));
+  const s = net.filter((l) => l.id.startsWith('t2-0'));
+  assert.equal(s.length, 1);
+  assert.ok(Math.abs(s[0].coords[0][1]) < 0.0001);
+  const names = new Map([['day3', 'Day 3'], ...net.map((l) => [l.id, l.props.name])]);
+  const g = buildGraph([...drawn, ...net]);
+  const r = route(g, snapToGraph(g, [0, 0]), snapToGraph(g, [5 * M, 3 * M]));
+  assert.deepEqual(viaNames(r.legs, (l) => names.get(l)), ['Day 3', 'Side Trail']);
+  // Two drawn lines on the same stretch: the longer one wins, the shorter keeps its own part.
+  const merged = mergeOverlaps([
+    { id: 'short', coords: [[0, 0.00003], [5 * M, 0.00003], [5 * M, -4 * M]] },
+    { id: 'long', coords: [[0, 0], [10 * M, 0]] },
+  ]);
+  assert.deepEqual(merged.map((l) => l.base), ['long', 'short']);
+  assert.ok(merged[1].coords.every((c) => c[1] <= 0.0001));
+});
+
+test('viaNames folds short flips between overlapping lines', async () => {
+  const { viaNames } = await import('../app/js/graph.js');
+  const legs = [];
+  for (let i = 0; i < 20; i++) legs.push({ line: i % 2 ? 'a' : 'b', length: 40 }, { line: 'a', length: 30 });
+  legs.push({ line: 'c', length: 900 });
+  assert.deepEqual(viaNames(legs, (l) => ({ a: 'AT', b: 'Day 3', c: 'Andy Layne' })[l]), ['AT', 'Andy Layne']);
+});
+
+test('tobler time stays sane across a near-zero-length step with an elevation jump', async () => {
+  const { toblerSeconds } = await import('../app/js/timing.js');
+  assert.ok(toblerSeconds(0.05, 3) < 5);
+});

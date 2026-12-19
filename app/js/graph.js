@@ -278,23 +278,67 @@ export function route(g, A, B) {
   if (!isFinite(best.s)) return null;
 
   const coords = [A.coord];
-  const edgeLines = [eA.line];
+  const segLines = []; // line id of each segment coords[k-1] -> coords[k]
   if (best.via >= 0) {
     const chain = [];
     for (let n = best.via; n >= 0; n = prev[n]) chain.push(n);
-    chain.reverse().forEach((n) => {
+    chain.reverse().forEach((n, i) => {
       coords.push(g.nodes[n].c);
-      if (prevEdge[n] >= 0) edgeLines.push(g.edges[prevEdge[n]].line);
+      segLines.push(i === 0 ? eA.line : g.edges[prevEdge[n]].line);
     });
-    edgeLines.push(eB.line);
   }
   coords.push(B.coord);
+  segLines.push(best.via >= 0 ? eB.line : eA.line);
   let length = 0;
-  for (let i = 1; i < coords.length; i++) length += haversine(coords[i - 1], coords[i]);
-  // Line ids along the way, in order, without repeats in a row (connectors have line null).
-  const lines = [];
-  for (const l of edgeLines) if (l != null && l !== lines.at(-1)) lines.push(l);
-  return { coords, length, seconds: best.s, lines };
+  // Legs: consecutive segments on the same line, with their length (connectors, line null,
+  // count towards the leg before them).
+  const legs = [];
+  for (let i = 1; i < coords.length; i++) {
+    const d = haversine(coords[i - 1], coords[i]);
+    length += d;
+    const l = segLines[i - 1] ?? legs.at(-1)?.line ?? null;
+    if (legs.length && legs.at(-1).line === l) legs.at(-1).length += d;
+    else legs.push({ line: l, length: d });
+  }
+  const lines = legs.map((x) => x.line).filter((l) => l != null);
+  return { coords, length, seconds: best.s, lines, legs };
+}
+
+/**
+ * Readable "via" list from route legs: names of the trails taken, in order. Where two lines
+ * overlap (a drawn line traced along a mapped trail, or two drawn days sharing a stretch) the
+ * route flips between them every few metres; stretches shorter than minM are folded into
+ * their neighbours so the list names each trail once per real use.
+ * @param legs [{line, length}]  from route()
+ * @param name (lineId) => string
+ */
+export function viaNames(legs, name, minM = 200) {
+  let runs = [];
+  for (const { line, length } of legs) {
+    const n = line == null ? null : name(line);
+    if (n == null) continue;
+    if (runs.length && runs.at(-1).n === n) runs.at(-1).len += length;
+    else runs.push({ n, len: length });
+  }
+  for (;;) {
+    let k = -1;
+    for (let i = 0; i < runs.length; i++) if (runs[i].len < minM && (k < 0 || runs[i].len < runs[k].len)) k = i;
+    if (k < 0 || runs.length <= 1) break;
+    const r = runs[k];
+    const prevR = runs[k - 1];
+    const nextR = runs[k + 1];
+    // Give its length to the longer neighbour, then merge equal neighbours.
+    const to = !prevR ? nextR : !nextR ? prevR : prevR.len >= nextR.len ? prevR : nextR;
+    to.len += r.len;
+    runs.splice(k, 1);
+    const merged = [];
+    for (const x of runs) {
+      if (merged.length && merged.at(-1).n === x.n) merged.at(-1).len += x.len;
+      else merged.push(x);
+    }
+    runs = merged;
+  }
+  return runs.map((r) => r.n);
 }
 
 class MinHeap {

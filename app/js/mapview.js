@@ -6,14 +6,14 @@ import mlcontour from 'maplibre-contour';
 import { BlobSource } from './pmtiles-writer.js';
 import { getFile, readJSON, tripSetting, setTripSetting } from './opfs.js';
 import { buildStyle, contourOptions } from './style.js';
-import { buildGraph, snapToGraph, route } from './graph.js';
+import { buildGraph, snapToGraph, route, viaNames } from './graph.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
 import { circleRing, padBbox } from './geo.js';
 import { drawProfile } from './chart.js';
 import { DemSampler } from './dem.js';
 import { personalDefaults, openSettings } from './settings.js';
 import { h, esc } from './ui.js';
-import { trailLabel, SOURCE_LABEL } from './network.js';
+import { trailLabel, trimNetwork, mergeOverlaps, SOURCE_LABEL } from './network.js';
 
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -137,11 +137,15 @@ export async function openTrip(root, id) {
   // ---- trail network: your lines + the default trails saved with the trip ----------------
   const lines = fc.features.filter((f) => f.properties.kind === 'line');
   const lineName = new Map(lines.map((f) => [f.properties.id, f.properties.name || 'your line']));
-  for (const l of network) lineName.set(l.id, trailLabel(l.props));
-  const graph = buildGraph([
-    ...lines.map((f) => ({ id: f.properties.id, coords: f.geometry.coordinates })),
-    ...network.map((l) => ({ id: l.id, coords: l.coords })),
-  ]);
+  // Overlapping lines (yours among themselves, and yours over mapped trails) are merged for
+  // routing, or the route flips between them every few metres.
+  const drawn = mergeOverlaps(lines.map((f) => ({ id: f.properties.id, coords: f.geometry.coordinates })));
+  for (const l of drawn) lineName.set(l.id, lineName.get(l.base));
+  // Settings › "Route on": your lines + trails (default), your lines only, or trails only.
+  const routeOn = network.length ? prefs().routeOn || 'both' : 'drawn';
+  const routeNet = routeOn === 'drawn' ? [] : routeOn === 'trails' ? network : trimNetwork(network, drawn);
+  for (const l of routeNet) lineName.set(l.id, trailLabel(l.props));
+  const graph = buildGraph([...(routeOn === 'trails' ? [] : drawn), ...routeNet.map((l) => ({ id: l.id, coords: l.coords }))]);
 
   // ---- state & sheet ---------------------------------------------------------------------
   const state = { mode: 'browse', A: null, B: null, me: null, heading: null, follow: false, gps: false };
@@ -297,7 +301,7 @@ export async function openTrip(root, id) {
     const far = (s) => (s && s.dist > 150 ? ` <span class="warn">(${formatDistance(s.dist, units())} from the nearest trail)</span>` : '');
     if (!state.A || !state.B) {
       map.getSource('route').setData(EMPTY);
-      showSheet(`<h3>Route on ${network.length ? 'trails' : 'your lines'}</h3>
+      showSheet(`<h3>Route on ${{ both: 'your lines and trails', drawn: 'your lines', trails: 'mapped trails' }[routeOn]}</h3>
         <p>${!state.A ? 'Tap the map to set the <b>start</b> (A).' : `Start set${far(state.A)}. Tap to set the <b>end</b> (B).`}</p>${routeControls()}`);
     } else {
       const r = route(graph, state.A, state.B);
@@ -307,11 +311,7 @@ export async function openTrip(root, id) {
       } else {
         map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} });
         const { p, html } = statsHtml(r.coords);
-        const via = [];
-        for (const l of r.lines) {
-          const n = lineName.get(l);
-          if (n && n !== via.at(-1)) via.push(n);
-        }
+        const via = viaNames(r.legs, (l) => lineName.get(l));
         const viaHtml = via.length ? `<p class="via">Via ${via.map((n) => `<b>${esc(n)}</b>`).join(' → ')}</p>` : '';
         showSheet(`<h3>A → B on trails</h3>${far(state.A) || far(state.B) ? `<p>${far(state.A)} ${far(state.B)}</p>` : ''}${viaHtml}${html}${routeControls()}`);
         attachProfile(p, r.coords);
