@@ -228,6 +228,7 @@ export function route(g, A, B) {
   const N = g.nodes.length;
   const dist = new Float64Array(N).fill(Infinity);
   const prev = new Int32Array(N).fill(-1);
+  const prevEdge = new Int32Array(N).fill(-1);
   const heap = new MinHeap();
 
   const eA = g.edges[A.edge];
@@ -257,6 +258,7 @@ export function route(g, A, B) {
       if (nd < dist[m]) {
         dist[m] = nd;
         prev[m] = n;
+        prevEdge[m] = ei;
         heap.push(m, nd);
       }
     }
@@ -276,15 +278,23 @@ export function route(g, A, B) {
   if (!isFinite(best.s)) return null;
 
   const coords = [A.coord];
+  const edgeLines = [eA.line];
   if (best.via >= 0) {
     const chain = [];
     for (let n = best.via; n >= 0; n = prev[n]) chain.push(n);
-    chain.reverse().forEach((n) => coords.push(g.nodes[n].c));
+    chain.reverse().forEach((n) => {
+      coords.push(g.nodes[n].c);
+      if (prevEdge[n] >= 0) edgeLines.push(g.edges[prevEdge[n]].line);
+    });
+    edgeLines.push(eB.line);
   }
   coords.push(B.coord);
   let length = 0;
   for (let i = 1; i < coords.length; i++) length += haversine(coords[i - 1], coords[i]);
-  return { coords, length, seconds: best.s };
+  // Line ids along the way, in order, without repeats in a row (connectors have line null).
+  const lines = [];
+  for (const l of edgeLines) if (l != null && l !== lines.at(-1)) lines.push(l);
+  return { coords, length, seconds: best.s, lines };
 }
 
 class MinHeap {

@@ -52,6 +52,9 @@ export function openSettings({ trip, prefs, onSave }) {
             <small>Our R2 region list or a Protomaps .pmtiles file on a host that allows CORS range requests. Empty = terrain only.</small></label>
           <label>Terrain tiles (terrarium PNG, XYZ template or .pmtiles URL)
             <input name="terrainUrl" type="url" value="${esc(src.terrainUrl)}"></label>
+          <label>Trail layer (.pmtiles URL)
+            <input name="trailsUrl" type="url" placeholder="From the basemap region list" value="${esc(src.trailsUrl)}">
+            <small>Default trails for display and routing. Empty = the trail layer that comes with the basemap region.</small></label>
         </fieldset>
         <div class="row end">
           <button class="btn" value="cancel">Cancel</button>
@@ -69,6 +72,7 @@ export function openSettings({ trip, prefs, onSave }) {
         basemapUrl: (f.get('basemapUrl') || '').trim(),
         terrainUrl: (f.get('terrainUrl') || '').trim() || DEFAULTS.terrainUrl,
         terrainAttribution: src.terrainAttribution,
+        trailsUrl: (f.get('trailsUrl') || '').trim(),
       });
       if (prefs) {
         const p = {

@@ -1,0 +1,140 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { clipLine, decodeLines, tileLines, joinPieces } from '../app/js/mvt.js';
+import { buildGraph, snapToGraph, route } from '../app/js/graph.js';
+import { trailLabel } from '../app/js/network.js';
+
+// ---- a tiny MVT encoder, just for these tests ------------------------------------------
+const varint = (n, out) => {
+  while (n >= 0x80) {
+    out.push((n & 0x7f) | 0x80);
+    n = Math.floor(n / 128);
+  }
+  out.push(n);
+};
+const zz = (n) => (n << 1) ^ (n >> 31);
+const field = (f, wire, out) => varint((f << 3) | wire, out);
+const bytesField = (f, bytes, out) => {
+  field(f, 2, out);
+  varint(bytes.length, out);
+  out.push(...bytes);
+};
+const str = (s) => [...new TextEncoder().encode(s)];
+const packed = (f, nums, out) => {
+  const b = [];
+  for (const n of nums) varint(n, b);
+  bytesField(f, b, out);
+};
+function lineGeom(pts) {
+  const g = [];
+  let x = 0;
+  let y = 0;
+  g.push((1 & 7) | (1 << 3), zz(pts[0][0] - x), zz(pts[0][1] - y));
+  [x, y] = pts[0];
+  g.push((2 & 7) | ((pts.length - 1) << 3));
+  for (const p of pts.slice(1)) {
+    g.push(zz(p[0] - x), zz(p[1] - y));
+    [x, y] = p;
+  }
+  return g;
+}
+function encodeTile(layerName, feats) {
+  const keys = [];
+  const vals = [];
+  const layer = [];
+  field(15, 0, layer);
+  varint(2, layer);
+  bytesField(1, str(layerName), layer);
+  for (const f of feats) {
+    const fb = [];
+    field(1, 0, fb);
+    varint(f.id, fb);
+    const tags = [];
+    for (const [k, v] of Object.entries(f.props)) {
+      if (!keys.includes(k)) keys.push(k);
+      if (!vals.includes(v)) vals.push(v);
+      tags.push(keys.indexOf(k), vals.indexOf(v));
+    }
+    packed(2, tags, fb);
+    field(3, 0, fb);
+    varint(2, fb);
+    packed(4, lineGeom(f.pts), fb);
+    bytesField(2, fb, layer);
+  }
+  for (const k of keys) bytesField(3, str(k), layer);
+  for (const v of vals) {
+    const vb = [];
+    bytesField(1, str(String(v)), vb);
+    bytesField(4, vb, layer);
+  }
+  field(5, 0, layer);
+  varint(4096, layer);
+  const tile = [];
+  bytesField(3, layer, tile);
+  return new Uint8Array(tile);
+}
+
+// ---- tests -----------------------------------------------------------------------------
+
+test('decodeLines reads MoveTo/LineTo', () => {
+  assert.deepEqual(decodeLines(lineGeom([[10, 10], [20, 10], [20, 30]])), [[[10, 10], [20, 10], [20, 30]]]);
+});
+
+test('clipLine keeps the part inside the tile, split where it leaves and comes back', () => {
+  const e = 100;
+  assert.deepEqual(clipLine([[-50, 50], [50, 50]], e), [[[0, 50], [50, 50]]]);
+  const pieces = clipLine([[10, 10], [10, 150], [90, 150], [90, 10]], e);
+  assert.equal(pieces.length, 2);
+  assert.deepEqual(pieces[0], [[10, 10], [10, 100]]);
+  assert.deepEqual(pieces[1], [[90, 100], [90, 10]]);
+  assert.deepEqual(clipLine([[-10, -10], [-5, 120]], e), []);
+});
+
+test('a trail crossing two tiles comes back as one line', () => {
+  // z14 tiles 4473/6428 and 4474/6428, a trail from the middle of one to the middle of the other,
+  // with tippecanoe-style buffer overhang past the shared edge.
+  const z = 14;
+  const a = encodeTile('trails', [{ id: 7, props: { name: 'Boone Fork Trail', src: 'osm' }, pts: [[2048, 1000], [4096 + 80, 1100]] }]);
+  const b = encodeTile('trails', [{ id: 7, props: { name: 'Boone Fork Trail', src: 'osm' }, pts: [[-80, 1000 + 100 * (2048 - 80) / 2128 | 0], [2048, 1100 + 100]] }]);
+  const pa = tileLines(a, 'trails', z, 4473, 6428);
+  const pb = tileLines(b, 'trails', z, 4474, 6428);
+  assert.equal(pa.length, 1);
+  assert.equal(pa[0].props.name, 'Boone Fork Trail');
+  // Ends exactly on the tile edge, so neighbouring pieces can join.
+  const edgeLon = ((4474 * 4096) / (4096 * 2 ** z)) * 360 - 180;
+  assert.ok(Math.abs(pa[0].coords.at(-1)[0] - edgeLon) < 1e-6);
+  // Same feature from both tiles. Make their shared-edge points identical, as tippecanoe's
+  // shared global grid does, then join.
+  pb[0].coords[0] = pa[0].coords.at(-1).slice();
+  const joined = joinPieces([...pa, ...pb]);
+  assert.equal(joined.length, 1);
+  assert.equal(joined[0].coords.length, 3);
+  // Different ids never join.
+  assert.equal(joinPieces([{ ...pa[0], id: 1 }, { ...pb[0], id: 2 }]).length, 2);
+});
+
+test('routing uses default trails to connect lines you did not join', () => {
+  const M = 0.001;
+  // Two drawn lines that don't touch, and a default trail that links them.
+  const lines = [
+    { id: 'mine-1', coords: [[0, 0, 100], [0, 5 * M, 100]] },
+    { id: 'mine-2', coords: [[3 * M, 0, 100], [3 * M, 5 * M, 100]] },
+  ];
+  const trail = { id: 't9-0', coords: [[0, 2 * M, 100], [3 * M, 2 * M, 100]] };
+  const A = [0, 5 * M];
+  const B = [3 * M, 5 * M];
+  const g1 = buildGraph(lines);
+  assert.equal(route(g1, snapToGraph(g1, A), snapToGraph(g1, B)), null);
+  const g2 = buildGraph([...lines, trail]);
+  const r = route(g2, snapToGraph(g2, A), snapToGraph(g2, B));
+  assert.ok(r);
+  assert.deepEqual(r.lines, ['mine-1', 't9-0', 'mine-2']);
+  assert.ok(Math.abs(r.length - (3 + 3 + 3) * 111.2) < 15);
+});
+
+test('trail labels fall back to the route name, then the kind', () => {
+  assert.equal(trailLabel({ name: 'Tanawha Trail', route: 'Mountains-to-Sea Trail' }), 'Tanawha Trail');
+  assert.equal(trailLabel({ route: 'Appalachian Trail' }), 'Appalachian Trail');
+  assert.equal(trailLabel({ kind: 'track' }), 'Track');
+  assert.equal(trailLabel({}), 'Unnamed trail');
+});

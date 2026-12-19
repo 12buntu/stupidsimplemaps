@@ -1,0 +1,18 @@
+[
+  {
+    "id": "usfs",
+    "label": "US Forest Service trails",
+    "url": "https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_TrailNFSPublish_01/MapServer/0",
+    "where": "TRAIL_TYPE = 'TERRA'",
+    "name": "trail_name",
+    "ref": "trail_no",
+    "class": "trail_class"
+  },
+  {
+    "id": "nps",
+    "label": "National Park Service trails",
+    "url": "https://mapservices.nps.gov/arcgis/rest/services/NationalDatasets/NPS_Public_Trails_Geographic/FeatureServer/0",
+    "name": "TRLNAME",
+    "class": "TRLCLASS"
+  }
+]
