@@ -176,3 +176,6 @@ details.advanced[open] { padding-bottom: 6px; }
 .hint.handoff .row { margin: 8px 0; }
 form.paste { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 12px; }
 dialog.share p { margin: 8px 0; }
+.sheet table.legs { border-collapse: collapse; margin: 0.4rem 0; font-size: 0.9rem; width: 100%; }
+.sheet table.legs th { text-align: left; font-weight: 600; white-space: nowrap; padding: 0.15rem 0.6rem 0.15rem 0; }
+.sheet table.legs td { padding: 0.15rem 0.4rem; text-align: right; white-space: nowrap; }
