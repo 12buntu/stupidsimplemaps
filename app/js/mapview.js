@@ -13,6 +13,7 @@ import { drawProfile } from './chart.js';
 import { DemSampler } from './dem.js';
 import { personalDefaults, openSettings } from './settings.js';
 import { h, esc } from './ui.js';
+import { trailLabel, SOURCE_LABEL } from './network.js';
 
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -76,9 +77,17 @@ export async function openTrip(root, id) {
     demSource.setupMaplibre(maplibregl);
     contours = { source: demSource };
   }
+  let trails = null;
+  let network = [];
+  if (meta.trails) {
+    const file = await getFile(id, meta.trails.file);
+    protocol.add(new PMTiles(new BlobSource(file, `${id}/trails`)));
+    trails = { url: `pmtiles://${id}/trails`, attribution: meta.trails.attribution };
+    network = (await readJSON(id, meta.trails.network).catch(() => ({ lines: [] }))).lines;
+  }
   const contourUrl = () => (contours ? contours.source.contourProtocolUrl(contourOptions(prefs().units)) : null);
 
-  const style = await buildStyle({ basemap, dem, contours: contourUrl(), units: prefs().units, bounds: meta.bbox });
+  const style = await buildStyle({ basemap, dem, contours: contourUrl(), units: prefs().units, bounds: meta.bbox, trails });
   const map = new maplibregl.Map({
     container: shell.querySelector('#map'),
     style,
@@ -101,6 +110,7 @@ export async function openTrip(root, id) {
   map.addSource('marks', { type: 'geojson', data: EMPTY });
   map.addSource('me', { type: 'geojson', data: EMPTY });
   map.addSource('hover', { type: 'geojson', data: EMPTY });
+  map.addSource('sel', { type: 'geojson', data: EMPTY });
   addArrowImage(map);
   const add = (l) => map.addLayer(l);
   add({ id: 'trip-area-fill', type: 'fill', source: 'trip', filter: ['==', ['get', 'kind'], 'area'], paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.12 } });
@@ -108,6 +118,7 @@ export async function openTrip(root, id) {
   add({ id: 'trip-line-casing', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'width'], 3], 'line-opacity': 0.8 } });
   add({ id: 'trip-line', type: 'line', source: 'trip', filter: ['==', ['get', 'kind'], 'line'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] } });
   add({ id: 'trip-line-selected', type: 'line', source: 'trip', filter: ['==', ['get', 'id'], ''], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': ['+', ['get', 'width'], 3] } });
+  add({ id: 'sel-line', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': 5, 'line-opacity': 0.8 } });
   add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 9 } });
   add({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': 5 } });
   add({ id: 'trip-points', type: 'circle', source: 'trip', filter: ['==', ['get', 'kind'], 'point'], paint: { 'circle-radius': 6, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
@@ -123,9 +134,14 @@ export async function openTrip(root, id) {
   add({ id: 'me-heading', type: 'symbol', source: 'me', filter: ['all', ['==', ['get', 'part'], 'dot'], ['has', 'heading']], layout: { 'icon-image': 'ssm-arrow', 'icon-rotate': ['get', 'heading'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
   add({ id: 'me-dot', type: 'circle', source: 'me', filter: ['==', ['get', 'part'], 'dot'], paint: { 'circle-radius': 7, 'circle-color': '#1e88e5', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
 
-  // ---- trail network ---------------------------------------------------------------------
+  // ---- trail network: your lines + the default trails saved with the trip ----------------
   const lines = fc.features.filter((f) => f.properties.kind === 'line');
-  const graph = buildGraph(lines.map((f) => ({ id: f.properties.id, coords: f.geometry.coordinates })));
+  const lineName = new Map(lines.map((f) => [f.properties.id, f.properties.name || 'your line']));
+  for (const l of network) lineName.set(l.id, trailLabel(l.props));
+  const graph = buildGraph([
+    ...lines.map((f) => ({ id: f.properties.id, coords: f.geometry.coordinates })),
+    ...network.map((l) => ({ id: l.id, coords: l.coords })),
+  ]);
 
   // ---- state & sheet ---------------------------------------------------------------------
   const state = { mode: 'browse', A: null, B: null, me: null, heading: null, follow: false, gps: false };
@@ -146,6 +162,7 @@ export async function openTrip(root, id) {
     placeFabs();
     map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
     map.getSource('hover').setData(EMPTY);
+    map.getSource('sel').setData(EMPTY);
     if (state.mode === 'route') exitRoute();
   }
 
@@ -188,6 +205,42 @@ export async function openTrip(root, id) {
     };
   }
 
+  // A default trail (from the trip's trail layer): name, source, and the same stats as a line.
+  function showTrail(l) {
+    map.setFilter('trip-line-selected', ['==', ['get', 'id'], '']);
+    map.getSource('sel').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: l.coords }, properties: {} });
+    const p = l.props;
+    const bits = [
+      p.route && p.route !== p.name ? `Part of ${esc(p.route)}` : '',
+      p.ref ? `Trail ${esc(p.ref)}` : '',
+      p.kind && p.kind !== 'path' ? esc(p.kind) : '',
+      p.sac ? `difficulty ${esc(p.sac.replace(/_/g, ' '))}` : p.class ? `trail class ${esc(p.class)}` : '',
+      SOURCE_LABEL[p.src] || '',
+    ].filter(Boolean);
+    const coords = l.coords;
+    const { p: prof, html } = statsHtml(coords);
+    showSheet(`<h3>${esc(trailLabel(p))}</h3><p class="muted">${bits.join(' · ')}</p>${html}
+      <p class="muted small">This piece runs between junctions or the edge of the saved area.</p>
+      <div class="row"><button class="btn" data-x="reverse">Reverse direction</button></div>`);
+    attachProfile(prof, coords);
+    sheet.querySelector('[data-x=reverse]').onclick = () => showTrail({ ...l, coords: coords.slice().reverse() });
+  }
+
+  // Network line under a tap: the tile feature id ties it to its pieces; pick the nearest one.
+  function trailAt(feature, lngLat) {
+    const fid = `t${feature.id}-`;
+    const p = [lngLat.lng, lngLat.lat];
+    let best = null;
+    for (const l of network) {
+      if (!l.id.startsWith(fid)) continue;
+      for (const c of l.coords) {
+        const d = (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2;
+        if (!best || d < best.d) best = { l, d };
+      }
+    }
+    return best?.l;
+  }
+
   function showPoint(f) {
     const c = f.geometry.coordinates;
     showSheet(`<h3>${esc(f.properties.name || 'Waypoint')}</h3>
@@ -214,7 +267,7 @@ export async function openTrip(root, id) {
 
   function startRoute({ A, B } = {}) {
     if (!graph.edges.length) {
-      showSheet('<h3>Route</h3><p>This trip has no lines to route along. Import paths from CalTopo to use routing.</p>');
+      showSheet('<h3>Route</h3><p>This trip has no lines or trails to route along. Import paths from CalTopo, or save the trip with Trails ticked.</p>');
       return;
     }
     state.mode = 'route';
@@ -245,17 +298,23 @@ export async function openTrip(root, id) {
     const far = (s) => (s && s.dist > 150 ? ` <span class="warn">(${formatDistance(s.dist, units())} from the nearest trail)</span>` : '');
     if (!state.A || !state.B) {
       map.getSource('route').setData(EMPTY);
-      showSheet(`<h3>Route on known trails</h3>
+      showSheet(`<h3>Route on ${network.length ? 'trails' : 'your lines'}</h3>
         <p>${!state.A ? 'Tap the map to set the <b>start</b> (A).' : `Start set${far(state.A)}. Tap to set the <b>end</b> (B).`}</p>${routeControls()}`);
     } else {
       const r = route(graph, state.A, state.B);
       if (!r) {
         map.getSource('route').setData(EMPTY);
-        showSheet(`<h3>No connection</h3><p>These points are on trails that don't connect in the imported map.</p>${routeControls()}`);
+        showSheet(`<h3>No connection</h3><p>These points are on trails that don't connect${network.length ? ' inside the saved area' : ' in the imported map'}.</p>${routeControls()}`);
       } else {
         map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} });
         const { p, html } = statsHtml(r.coords);
-        showSheet(`<h3>A → B on trails</h3>${far(state.A) || far(state.B) ? `<p>${far(state.A)} ${far(state.B)}</p>` : ''}${html}${routeControls()}`);
+        const via = [];
+        for (const l of r.lines) {
+          const n = lineName.get(l);
+          if (n && n !== via.at(-1)) via.push(n);
+        }
+        const viaHtml = via.length ? `<p class="via">Via ${via.map((n) => `<b>${esc(n)}</b>`).join(' → ')}</p>` : '';
+        showSheet(`<h3>A → B on trails</h3>${far(state.A) || far(state.B) ? `<p>${far(state.A)} ${far(state.B)}</p>` : ''}${viaHtml}${html}${routeControls()}`);
         attachProfile(p, r.coords);
       }
     }
@@ -296,9 +355,14 @@ export async function openTrip(root, id) {
     if (pt) return showPoint(fc.features.find((f) => f.properties.id === pt.properties.id));
     const ln = map.queryRenderedFeatures(box, { layers: ['trip-line'] })[0];
     if (ln) return showLine(fc.features.find((f) => f.properties.id === ln.properties.id));
+    if (trails) {
+      const tf = map.queryRenderedFeatures(box, { layers: ['trails-line', 'trails-route-halo'] })[0];
+      const l = tf && trailAt(tf, e.lngLat);
+      if (l) return showTrail(l);
+    }
     closeSheet();
   });
-  for (const l of ['trip-points', 'trip-line']) {
+  for (const l of ['trip-points', 'trip-line', ...(trails ? ['trails-line'] : [])]) {
     map.on('mouseenter', l, () => (map.getCanvas().style.cursor = 'pointer'));
     map.on('mouseleave', l, () => (map.getCanvas().style.cursor = ''));
   }

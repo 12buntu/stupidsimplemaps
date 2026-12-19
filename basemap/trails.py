@@ -163,7 +163,7 @@ def check_fields(src):
     names = [f['name'] for f in info.get('fields') or []]
     print(f"  layer '{info.get('name')}', fields: {', '.join(names)}", file=sys.stderr)
     for key in ('name', 'ref', 'class'):
-        if src.get(key) and src[key] not in names:
+        if src.get(key) and src[key].lower() not in [n.lower() for n in names]:
             warn(f"{src['id']}: field {src[key]} not found; available: {', '.join(names)}")
 
 
@@ -315,8 +315,8 @@ def fetch_official(sources, bbox):
         check_fields(src)
         try:
             for f in arcgis_features(src['url'], bbox, src.get('where', '1=1')):
-                p = f.get('properties') or {}
-                get = lambda key: (p.get(src[key]) if src.get(key) else None)  # noqa: E731
+                p = {k.lower(): v for k, v in (f.get('properties') or {}).items()}
+                get = lambda key: (p.get(src[key].lower()) if src.get(key) else None)  # noqa: E731
                 props = {'src': sid, 'kind': 'path'}
                 name = get('name')
                 if isinstance(name, str) and name.strip() and name.strip().upper() not in ('N/A', 'UNKNOWN', 'NONE', 'UNNAMED'):

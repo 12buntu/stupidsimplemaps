@@ -9,7 +9,13 @@ export const DEFAULTS = {
   // AWS Open Data "Terrain Tiles" (Mapzen terrarium encoding), CORS-enabled, max zoom 15.
   terrainUrl: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
   terrainAttribution: '<a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a> (Mapzen, AWS)',
+  // Trail layer (PMTiles, layer "trails", built by basemap/trails.py). Empty = the one listed
+  // with the basemap region in regions.json, if any.
+  trailsUrl: '',
 };
+
+export const TRAILS_ATTRIBUTION =
+  'Trails © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>, US Forest Service, National Park Service';
 
 const SETTINGS_KEY = 'ssm:settings';
 
@@ -41,19 +47,24 @@ const contains = (outer, inner) =>
   outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
 
 /**
- * Resolve the basemap setting to a PMTiles URL for a trip's bbox.
- * The setting is either a .pmtiles URL, or a regions.json index
- * ([{id, name, bbox, url}], written by .github/workflows/basemap.yml): then the first
- * region that contains the whole bbox is used.
+ * Resolve the basemap setting for a trip's bbox to {url, trails}: PMTiles URLs of the basemap
+ * and of the trail layer (or null). The setting is either a .pmtiles URL, or a regions.json
+ * index ([{id, name, bbox, url, trails?}], written by .github/workflows/basemap.yml): then the
+ * first region that contains the whole bbox is used. The trailsUrl setting overrides the trails.
  */
-export async function resolveBasemapUrl(url = appSettings().basemapUrl, bbox = null) {
+export async function resolveRegion(url = appSettings().basemapUrl, bbox = null) {
+  const trailsOverride = appSettings().trailsUrl || null;
   if (!url) throw new Error('No basemap source is set, so only terrain will be saved. Add a basemap URL in Settings (⚙︎).');
-  if (!/\.json(\?|#|$)/i.test(url)) return url;
+  if (!/\.json(\?|#|$)/i.test(url)) return { url, trails: trailsOverride };
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`Couldn't load the basemap region list (HTTP ${res.status}).`);
   const regions = await res.json();
   const hit = bbox ? regions.find((r) => contains(r.bbox, bbox)) : regions[0];
   if (!hit)
     throw new Error(`This trip is outside the saved basemap regions (${regions.map((r) => r.name || r.id).join(', ')}). Only terrain will be saved; add a region to basemap/regions.json to cover it.`);
-  return hit.url;
+  return { url: hit.url, trails: trailsOverride || hit.trails || null };
+}
+
+export async function resolveBasemapUrl(url, bbox) {
+  return (await resolveRegion(url, bbox)).url;
 }

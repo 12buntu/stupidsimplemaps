@@ -3,12 +3,13 @@
 import { maplibregl } from './maplibre-setup.js';
 import { normalizeGeoJSON, summarize } from './geojson.js';
 import { bboxOf, padBbox, tileCount } from './geo.js';
-import { appSettings, resolveBasemapUrl } from './sources.js';
+import { appSettings, resolveRegion, TRAILS_ATTRIBUTION } from './sources.js';
 import { buildStyle } from './style.js';
 import { extractPMTiles, extractXYZ, isPMTilesUrl } from './extract.js';
 import { PMTilesWriter, BlobSource, TileType, Compression } from './pmtiles-writer.js';
 import { openSink, writeJSON, getFile, deleteTrip } from './opfs.js';
 import { DemSampler } from './dem.js';
+import { readNetwork } from './network.js';
 import { PMTiles } from 'pmtiles';
 import { h, esc, formatBytes } from './ui.js';
 import { openSettings } from './settings.js';
@@ -20,6 +21,8 @@ const PROTOMAPS_ATTRIBUTION =
 const VECTOR_BYTES = (z) => (z <= 10 ? 45e3 : z <= 13 ? 30e3 : z === 14 ? 25e3 : 18e3);
 const TERRAIN_BYTES = 75e3;
 const TERRAIN_MIN_ZOOM = 6;
+const TRAILS_BYTES = 4e3;
+const TRAILS_MIN_ZOOM = 8;
 
 export async function openImporter(root) {
   document.title = 'New trip';
@@ -56,6 +59,7 @@ export async function openImporter(root) {
           <div class="checks">
             <label class="check"><input name="useBasemap" type="checkbox" checked> Basemap (roads, trails, names)</label>
             <label class="check"><input name="useTerrain" type="checkbox" checked> Terrain</label>
+            <label class="check"><input name="useTrails" type="checkbox" checked> Trails (OpenStreetMap, Forest Service, Park Service) for the map and routing</label>
           </div>
         </div>
         <p class="estimate"></p>
@@ -78,6 +82,7 @@ export async function openImporter(root) {
   let baseBbox = null;
   let map = null;
   let basemapUrl = null;
+  let trailsUrl = null;
   const settings = appSettings();
 
   const bbox = () => padBbox(baseBbox, Number($('[name=pad]').value));
@@ -89,6 +94,7 @@ export async function openImporter(root) {
     let bytes = 0;
     if ($('[name=useBasemap]').checked) for (let z = 0; z <= maxZ; z++) bytes += tileCount(b, z, z) * VECTOR_BYTES(z);
     if ($('[name=useTerrain]').checked) bytes += tileCount(b, TERRAIN_MIN_ZOOM, demZ) * TERRAIN_BYTES;
+    if ($('[name=useTrails]').checked && trailsUrl) bytes += tileCount(b, TRAILS_MIN_ZOOM, 14) * TRAILS_BYTES;
     return bytes;
   }
 
@@ -124,13 +130,18 @@ export async function openImporter(root) {
 
   async function showPreview() {
     try {
-      basemapUrl = await resolveBasemapUrl(settings.basemapUrl, bbox());
+      ({ url: basemapUrl, trails: trailsUrl } = await resolveRegion(settings.basemapUrl, bbox()));
     } catch (e) {
       showError(e.message);
       $('[name=useBasemap]').checked = false;
       $('[name=useBasemap]').disabled = true;
-      refresh();
     }
+    if (!trailsUrl) {
+      $('[name=useTrails]').checked = false;
+      $('[name=useTrails]').disabled = true;
+      $('[name=useTrails]').parentElement.title = 'No trail layer for this area';
+    }
+    refresh();
     const terrain = settings.terrainUrl;
     const style = await buildStyle({
       basemap: basemapUrl ? { url: `pmtiles://${basemapUrl}`, attribution: PROTOMAPS_ATTRIBUTION } : null,
@@ -159,11 +170,13 @@ export async function openImporter(root) {
     showError('');
     const name = $('[name=name]').value.trim() || 'Trip';
     let useBasemap = $('[name=useBasemap]').checked && !!basemapUrl;
-    if (useBasemap) {
+    let useTrails = $('[name=useTrails]').checked && !!trailsUrl;
+    if (useBasemap || useTrails) {
       try {
-        basemapUrl = await resolveBasemapUrl(settings.basemapUrl, bbox()); // margin may have changed
+        ({ url: basemapUrl, trails: trailsUrl } = await resolveRegion(settings.basemapUrl, bbox())); // margin may have changed
+        useTrails &&= !!trailsUrl;
       } catch (e) {
-        return showError(`${e.message} Untick Basemap to save terrain only.`);
+        return showError(`${e.message} Untick Basemap and Trails to save terrain only.`);
       }
     }
     const useTerrain = $('[name=useTerrain]').checked;
@@ -176,10 +189,10 @@ export async function openImporter(root) {
     } catch {
       /* estimate is best-effort */
     }
-    await save({ name, useBasemap, useTerrain, maxZoom: Number($('[name=maxzoom]').value), demZoom: Number($('[name=demzoom]').value) });
+    await save({ name, useBasemap, useTerrain, useTrails, maxZoom: Number($('[name=maxzoom]').value), demZoom: Number($('[name=demzoom]').value) });
   };
 
-  async function save({ name, useBasemap, useTerrain, maxZoom, demZoom }) {
+  async function save({ name, useBasemap, useTerrain, useTrails, maxZoom, demZoom }) {
     const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'trip'}-${Date.now().toString(36)}`;
     const b = bbox();
     const ctrl = new AbortController();
@@ -209,6 +222,7 @@ export async function openImporter(root) {
         const size = await w.finish({ tileType: info.tileType, tileCompression: info.tileCompression, bounds: b, metadata: { attribution: PROTOMAPS_ATTRIBUTION, source: basemapUrl } });
         meta.basemap = { file: 'basemap.pmtiles', minZoom: info.minZoom, maxZoom: info.maxZoom, bytes: size, source: basemapUrl, attribution: PROTOMAPS_ATTRIBUTION };
       }
+      let dem = null;
       if (useTerrain) {
         const src = settings.terrainUrl;
         const sink = await openSink(id, 'terrain.pmtiles');
@@ -223,16 +237,33 @@ export async function openImporter(root) {
         meta.terrain = { file: 'terrain.pmtiles', minZoom: info.minZoom, maxZoom: info.maxZoom, bytes: size, source: src, attribution: settings.terrainAttribution };
 
         phase.textContent = 'Adding elevations to paths and waypoints…';
-        const dem = new DemSampler(new PMTiles(new BlobSource(await getFile(id, 'terrain.pmtiles'), `${id}/terrain-import`)), info.maxZoom);
+        dem = new DemSampler(new PMTiles(new BlobSource(await getFile(id, 'terrain.pmtiles'), `${id}/terrain-import`)), info.maxZoom);
         for (const f of fc.features) {
           if (f.properties.kind === 'line') await dem.annotate(f.geometry.coordinates);
           else if (f.properties.kind === 'point') await dem.annotate([f.geometry.coordinates]);
         }
       }
+      if (useTrails) {
+        const sink = await openSink(id, 'trails.pmtiles');
+        sinks.push(sink);
+        const w = new PMTilesWriter(sink);
+        const info = await extractPMTiles(trailsUrl, b, TRAILS_MIN_ZOOM, 14, w, { signal: ctrl.signal, onProgress: progress('Trails') });
+        phase.textContent = 'Trails: writing index…';
+        const size = await w.finish({ tileType: info.tileType, tileCompression: info.tileCompression, bounds: b, metadata: { attribution: TRAILS_ATTRIBUTION, source: trailsUrl } });
+        phase.textContent = 'Trails: building the routing network…';
+        const archive = new PMTiles(new BlobSource(await getFile(id, 'trails.pmtiles'), `${id}/trails-import`));
+        const network = await readNetwork(archive, b, info.maxZoom, { signal: ctrl.signal });
+        if (dem) {
+          phase.textContent = 'Trails: adding elevations…';
+          for (const l of network) await dem.annotate(l.coords);
+        }
+        await writeJSON(id, 'network.json', { lines: network });
+        meta.trails = { file: 'trails.pmtiles', network: 'network.json', minZoom: info.minZoom, maxZoom: info.maxZoom, bytes: size, lines: network.length, source: trailsUrl, attribution: TRAILS_ATTRIBUTION };
+      }
       phase.textContent = 'Saving trip…';
       await writeJSON(id, 'trip.json', { features: fc });
       meta.counts = summarize(fc);
-      meta.bytes = (meta.basemap?.bytes || 0) + (meta.terrain?.bytes || 0);
+      meta.bytes = (meta.basemap?.bytes || 0) + (meta.terrain?.bytes || 0) + (meta.trails?.bytes || 0);
       await writeJSON(id, 'meta.json', meta); // written last: its presence marks a complete trip
       location.hash = `#/trip/${id}`;
     } catch (e) {
