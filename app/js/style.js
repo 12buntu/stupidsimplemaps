@@ -165,7 +165,7 @@ function trailLayers() {
       layout: { 'line-join': 'round' },
       paint: {
         'line-color': color,
-        'line-width': ['match', ['get', 'kind'], 'track', W(1, 3), W(0.8, 2.4)],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'kind'], 'track', 1, 0.8], 16, ['match', ['get', 'kind'], 'track', 3, 2.4]],
         'line-dasharray': ['match', ['get', 'kind'], 'track', ['literal', [4, 1.5]], ['literal', [2, 1.2]]],
       },
     },

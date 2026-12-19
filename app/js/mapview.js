@@ -220,7 +220,6 @@ export async function openTrip(root, id) {
     const coords = l.coords;
     const { p: prof, html } = statsHtml(coords);
     showSheet(`<h3>${esc(trailLabel(p))}</h3><p class="muted">${bits.join(' · ')}</p>${html}
-      <p class="muted small">This piece runs between junctions or the edge of the saved area.</p>
       <div class="row"><button class="btn" data-x="reverse">Reverse direction</button></div>`);
     attachProfile(prof, coords);
     sheet.querySelector('[data-x=reverse]').onclick = () => showTrail({ ...l, coords: coords.slice().reverse() });

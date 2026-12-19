@@ -98,4 +98,3 @@ dialog.settings small { display: block; font-weight: 400; color: var(--muted); }
 dialog::backdrop { background: rgba(0,0,0,.35); }
 
 .sheet .via { margin: 0.3rem 0; line-height: 1.4; }
-.sheet .small { font-size: 0.8rem; }
