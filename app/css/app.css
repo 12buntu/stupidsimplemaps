@@ -173,9 +173,12 @@ details.advanced[open] { padding-bottom: 6px; }
 /* Sharing */
 .hint.handoff { margin: 12px 0; }
 .hint.handoff p { margin: 0 0 6px; }
-.hint.handoff .row { margin: 8px 0; }
+
 form.paste { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 12px; }
 dialog.share p { margin: 8px 0; }
+.hint.handoff ol, .hint.install ol { margin: 6px 0; padding-left: 22px; }
+.hint.handoff li, .hint.install li { margin: 6px 0; }
+.hint.install p { margin: 0 0 6px; }
 .sheet table.legs { border-collapse: collapse; margin: 0.4rem 0; font-size: 0.9rem; width: 100%; }
 .sheet table.legs th { text-align: left; font-weight: 600; white-space: nowrap; padding: 0.15rem 0.6rem 0.15rem 0; }
 .sheet table.legs td { padding: 0.15rem 0.4rem; text-align: right; white-space: nowrap; }
