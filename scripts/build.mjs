@@ -57,6 +57,13 @@ await cp(nm('maplibre-gl/dist/maplibre-gl.css'), path.join(vendor, 'maplibre-gl.
 await cp(nm('pmtiles/dist/esm/index.js'), path.join(vendor, 'pmtiles.mjs'));
 await cp(nm('fflate/esm/browser.js'), path.join(vendor, 'fflate.mjs'));
 await cp(nm('maplibre-contour/dist/index.mjs'), path.join(vendor, 'maplibre-contour.mjs'));
+// UI font (IBM Plex Sans, OFL), bundled so it works offline. Latin subset only.
+for (const f of ['400-normal', '400-italic', '600-normal', '700-normal'])
+  await cp(nm(`@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-${f}.woff2`), path.join(vendor, 'plex', `plex-sans-${f}.woff2`));
+// Mono for the stat tiles' numbers.
+for (const f of ['400-normal', '600-normal'])
+  await cp(nm(`@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-${f}.woff2`), path.join(vendor, 'plex', `plex-mono-${f}.woff2`));
+await cp(nm('@fontsource/ibm-plex-sans/LICENSE'), path.join(vendor, 'plex', 'LICENSE.txt')).catch(() => {});
 // Strip source map comments (maps are not shipped).
 for (const f of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'pmtiles.mjs', 'maplibre-contour.mjs']) {
   const p = path.join(vendor, f);
@@ -77,8 +84,8 @@ for (const font of FONTS)
 // Icons: rasterize a simple version of the SVG (no image libraries needed).
 function png(size) {
   const px = Buffer.alloc(size * (size * 4 + 1));
-  const bg = [0x2f, 0x5d, 0x3a];
-  const snow = [0xf3, 0xef, 0xe6];
+  const bg = [0x18, 0x3d, 0x2b]; // forest
+  const snow = [0xe6, 0xdc, 0xc3]; // parchment
   const inMountain = (x, y) => {
     // polygon (40,400) (190,170) (260,270) (330,190) (472,400) in a 512 box
     const X = (x / size) * 512;

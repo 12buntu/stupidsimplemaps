@@ -1,5 +1,7 @@
 // MapLibre style: Protomaps basemap layers + hillshade + contours. Trip layers are added by the map view.
 
+import { C, DOTS_IMAGE } from './theme.js';
+
 const BASE = new URL('../', import.meta.url).href; // app root
 let layersPromise;
 
@@ -46,8 +48,16 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
     style.sources.protomaps = { type: 'vector', url: basemap.url, attribution: basemap.attribution };
     style.layers = (await basemapLayers()).map((l) => ({ ...l }));
     restylePaths(style.layers, !!trails);
+    // Dots wherever there is no saved basemap tile (outside the trip's area, or not drawn yet).
+    const bg = style.layers.find((l) => l.type === 'background');
+    if (bg) bg.paint = { 'background-pattern': DOTS_IMAGE };
   } else {
-    style.layers = [{ id: 'background', type: 'background', paint: { 'background-color': '#f3efe6' } }];
+    style.layers = [{ id: 'background', type: 'background', paint: { 'background-pattern': DOTS_IMAGE } }];
+  }
+  if (bounds) {
+    // The saved area: plain parchment under terrain-only trips, and a dashed edge on top.
+    style.sources['saved-area'] = { type: 'geojson', data: bboxPolygon(bounds) };
+    if (!basemap) style.layers.push({ id: 'saved-area-fill', type: 'fill', source: 'saved-area', paint: { 'fill-color': C.parchment } });
   }
 
   const overlay = [];
@@ -66,9 +76,9 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
       source: 'dem',
       paint: {
         'hillshade-exaggeration': 0.4,
-        'hillshade-shadow-color': '#4a3f2c',
-        'hillshade-highlight-color': '#ffffff',
-        'hillshade-accent-color': '#6b5a3a',
+        'hillshade-shadow-color': C.forest,
+        'hillshade-highlight-color': '#FFF8E8',
+        'hillshade-accent-color': C.bark,
       },
     });
   }
@@ -81,7 +91,7 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
         source: 'contours',
         'source-layer': 'contours',
         paint: {
-          'line-color': 'rgba(140, 95, 45, 0.55)',
+          'line-color': 'rgba(86, 59, 41, 0.45)',
           'line-width': ['match', ['get', 'level'], 1, 1.1, 0.5],
         },
       },
@@ -97,7 +107,7 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
           'text-field': ['concat', ['number-format', ['get', 'ele'], {}], units === 'imperial' ? "'" : ' m'],
           'text-font': ['Noto Sans Regular'],
         },
-        paint: { 'text-color': '#7a5526', 'text-halo-color': 'rgba(255,255,255,0.8)', 'text-halo-width': 1.2 },
+        paint: { 'text-color': C.bark, 'text-halo-color': 'rgba(230, 220, 195, 0.85)', 'text-halo-width': 1.2 },
       },
     );
   }
@@ -112,16 +122,28 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
     style.layers.splice(firstLabel < 0 ? style.layers.length : firstLabel, 0, ...lines);
     style.layers.push(...labels);
   }
+  if (bounds) {
+    const firstLabel = style.layers.findIndex((l) => l.type === 'symbol');
+    style.layers.splice(firstLabel < 0 ? style.layers.length : firstLabel, 0, {
+      id: 'saved-area-edge', type: 'line', source: 'saved-area',
+      paint: { 'line-color': C.bark, 'line-width': 1.5, 'line-dasharray': [3, 2] },
+    });
+  }
   return style;
 }
 
 // ---- trails ------------------------------------------------------------------------------
 
-const TRAIL_BROWN = '#9a4a1c';
+const TRAIL_BROWN = C.bark;
+const CASING = 'rgba(230, 220, 195, 0.8)'; // parchment
+
+function bboxPolygon([w, s, e, n]) {
+  return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] } };
+}
 const W = (a, b) => ['interpolate', ['linear'], ['zoom'], 11, a, 16, b];
 
 // The Protomaps light flavor draws footpaths in near-white (#ebebeb), which disappears on a
-// light background. Make them brown dashed lines, like a topo map, and label them from z14.
+// light background. Make them bark dashed lines, like a topo map, and label them from z14.
 // With the trip's own trail layer the basemap paths are hidden (the trail layer has the same
 // OSM paths plus names, routes and official trails).
 function restylePaths(layers, hide) {
@@ -135,7 +157,7 @@ function restylePaths(layers, hide) {
     } else if (l.id === 'roads_labels_minor') {
       l.minzoom = 14;
       if (hide) l.filter = ['in', 'kind', 'minor_road', 'other'];
-      else l.paint = { ...l.paint, 'text-color': ['match', ['get', 'kind'], 'path', '#6b3a17', l.paint['text-color']] };
+      else l.paint = { ...l.paint, 'text-color': ['match', ['get', 'kind'], 'path', C.bark, l.paint['text-color']] };
     }
   }
 }
@@ -144,21 +166,21 @@ function trailLayers() {
   const src = { source: 'trails', 'source-layer': 'trails' };
   const isRoute = ['has', 'route'];
   const national = ['match', ['get', 'rnet'], ['nwn', 'iwn'], true, false];
-  const color = ['match', ['get', 'src'], 'usfs', '#2e6b30', 'nps', '#5b3a8c', ['match', ['get', 'kind'], 'track', '#7a5a3a', TRAIL_BROWN]];
+  const color = ['match', ['get', 'src'], ['usfs', 'nps'], C.forest, TRAIL_BROWN];
   const lines = [
     {
       id: 'trails-route-halo', type: 'line', ...src, filter: isRoute,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': ['case', national, '#d81b60', '#ef6c00'],
-        'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 13, 0.35],
+        'line-color': ['case', national, C.ember, C.gold],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, ['case', national, 0.65, 0.8], 13, ['case', national, 0.4, 0.55]],
         'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 12, 4, 16, 9],
       },
     },
     {
       id: 'trails-casing', type: 'line', ...src, minzoom: 12,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': 'rgba(255,255,255,0.7)', 'line-width': W(1.8, 4.5) },
+      paint: { 'line-color': CASING, 'line-width': W(1.8, 4.5) },
     },
     {
       id: 'trails-line', type: 'line', ...src,
@@ -166,7 +188,8 @@ function trailLayers() {
       paint: {
         'line-color': color,
         'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'kind'], 'track', 1, 0.8], 16, ['match', ['get', 'kind'], 'track', 3, 2.4]],
-        'line-dasharray': ['match', ['get', 'kind'], 'track', ['literal', [4, 1.5]], ['literal', [2, 1.2]]],
+        // Track: long dashes. Park Service: dash-dot, so it differs from Forest Service without a new color.
+        'line-dasharray': ['case', ['==', ['get', 'kind'], 'track'], ['literal', [4, 1.5]], ['==', ['get', 'src'], 'nps'], ['literal', [3, 1, 0.6, 1]], ['literal', [2, 1.2]]],
       },
     },
   ];
@@ -177,7 +200,7 @@ function trailLayers() {
         'symbol-placement': 'line', 'symbol-spacing': 400, 'text-field': ['get', 'route'],
         'text-font': ['Noto Sans Medium'], 'text-size': 11, 'text-optional': true,
       },
-      paint: { 'text-color': ['case', national, '#ad1457', '#b84d00'], 'text-halo-color': '#fff', 'text-halo-width': 1.5 },
+      paint: { 'text-color': ['case', national, C.emberText, C.goldText], 'text-halo-color': C.parchment, 'text-halo-width': 1.5 },
     },
     {
       id: 'trails-label', type: 'symbol', ...src, minzoom: 13,
@@ -187,7 +210,7 @@ function trailLayers() {
         'text-field': ['coalesce', ['get', 'name'], ['get', 'route']],
         'text-font': ['Noto Sans Italic'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 10, 16, 12.5],
       },
-      paint: { 'text-color': '#5a2e0e', 'text-halo-color': 'rgba(255,255,255,0.9)', 'text-halo-width': 1.5 },
+      paint: { 'text-color': C.bark, 'text-halo-color': 'rgba(230, 220, 195, 0.9)', 'text-halo-width': 1.5 },
     },
   ];
   return [lines, labels];

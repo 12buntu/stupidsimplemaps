@@ -8,7 +8,7 @@ const dir = path.resolve(process.argv[2] || 'dist');
 const port = Number(process.argv[3] || process.env.PORT || 8080);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.pbf': 'application/x-protobuf',
-  '.pmtiles': 'application/octet-stream', '.geojson': 'application/geo+json' };
+  '.pmtiles': 'application/octet-stream', '.geojson': 'application/geo+json', '.woff2': 'font/woff2' };
 
 http.createServer(async (req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);

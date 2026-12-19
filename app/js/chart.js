@@ -1,6 +1,15 @@
 // Elevation profile chart on a <canvas>. Calls onHover(index | null) as the finger moves.
 
 import { formatDistance, formatElevation } from './timing.js';
+import { C } from './theme.js';
+
+const FONT = "'IBM Plex Sans', -apple-system, system-ui, sans-serif";
+const STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100];
+
+/** Grid step for the distance axis, in display units (mi or km): the smallest that gives at most 6 lines. */
+export function gridStep(lengthDisplay) {
+  return STEPS.find((t) => lengthDisplay / t <= 6) ?? STEPS.at(-1);
+}
 
 export function drawProfile(canvas, prof, units, onHover) {
   const dpr = window.devicePixelRatio || 1;
@@ -15,8 +24,8 @@ export function drawProfile(canvas, prof, units, onHover) {
 
   if (!prof.hasEle || prof.length <= 0) {
     ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#777';
-    ctx.font = '13px system-ui';
+    ctx.fillStyle = C.bark;
+    ctx.font = `13px ${FONT}`;
     ctx.fillText('No elevation data for this path', pad.l, cssH / 2);
     return;
   }
@@ -28,9 +37,30 @@ export function drawProfile(canvas, prof, units, onHover) {
   const X = (d) => pad.l + (d / prof.length) * W;
   const Y = (e) => pad.t + H - ((e - lo) / (hi - lo)) * H;
 
+  // Vertical lines at a round distance (every mile, 0.5 mi, 5 km…).
+  const unitM = units === 'imperial' ? 1609.344 : 1000;
+  const step = gridStep(prof.length / unitM);
+  const grid = [];
+  for (let k = 1; k * step * unitM < prof.length - step * unitM * 0.25; k++) grid.push(k * step);
+
   const render = (hoverIdx) => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
+    ctx.font = `11px ${FONT}`;
+    ctx.strokeStyle = 'rgba(86, 59, 41, 0.35)';
+    ctx.fillStyle = C.bark;
+    ctx.lineWidth = 1;
+    ctx.textAlign = 'center';
+    ctx.setLineDash([2, 3]);
+    for (const g of grid) {
+      const x = Math.round(X(g * unitM)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, pad.t);
+      ctx.lineTo(x, pad.t + H);
+      ctx.stroke();
+      if (x < pad.l + W - 50) ctx.fillText(String(g), x, cssH - 5);
+    }
+    ctx.setLineDash([]);
     ctx.beginPath();
     let started = false;
     prof.ele.forEach((e, i) => {
@@ -40,17 +70,16 @@ export function drawProfile(canvas, prof, units, onHover) {
       if (!started) ctx.moveTo(x, y), (started = true);
       else ctx.lineTo(x, y);
     });
-    ctx.strokeStyle = '#b3541e';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = C.ember;
+    ctx.lineWidth = 2;
     ctx.stroke();
     ctx.lineTo(X(prof.length), pad.t + H);
     ctx.lineTo(X(0), pad.t + H);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(179, 84, 30, 0.18)';
+    ctx.fillStyle = 'rgba(198, 107, 50, 0.22)';
     ctx.fill();
 
-    ctx.fillStyle = '#555';
-    ctx.font = '11px system-ui';
+    ctx.fillStyle = C.bark;
     ctx.textAlign = 'right';
     ctx.fillText(formatElevation(prof.max, units), pad.l - 4, Y(prof.max) + 4);
     ctx.fillText(formatElevation(prof.min, units), pad.l - 4, Y(prof.min) + 4);
@@ -61,7 +90,7 @@ export function drawProfile(canvas, prof, units, onHover) {
 
     if (hoverIdx != null && prof.ele[hoverIdx] != null) {
       const x = X(prof.dist[hoverIdx]);
-      ctx.strokeStyle = '#222';
+      ctx.strokeStyle = C.forest;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, pad.t);
@@ -69,7 +98,7 @@ export function drawProfile(canvas, prof, units, onHover) {
       ctx.stroke();
       const label = `${formatElevation(prof.ele[hoverIdx], units)} · ${formatDistance(prof.dist[hoverIdx], units)}`;
       ctx.textAlign = x > pad.l + W / 2 ? 'right' : 'left';
-      ctx.fillStyle = '#111';
+      ctx.fillStyle = C.forest;
       ctx.fillText(label, x + (ctx.textAlign === 'left' ? 4 : -4), pad.t + 10);
     }
   };

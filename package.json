@@ -12,6 +12,8 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "fflate": "^0.8.4",
     "maplibre-contour": "^0.2.0",
     "maplibre-gl": "^6.23.0",
