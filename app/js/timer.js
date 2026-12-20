@@ -20,7 +20,10 @@ export function pacingTimer({ id, chip, showSheet, isOpen, getMe, ensureGps, rou
     chip.classList.toggle('hidden', !live);
     chip.classList.toggle('paused', !!t?.pausedAt);
     const txt = formatClock(timerElapsed(t));
-    if (live) chip.innerHTML = `${ICON} ${txt}`;
+    if (live) {
+      chip.innerHTML = `${ICON} ${txt}`;
+      chip.setAttribute('aria-label', `Pacing timer, ${txt}${t.pausedAt ? ', paused' : ''}`);
+    }
     const clock = isOpen() && document.querySelector('.sheet .timer-clock');
     if (clock) clock.textContent = txt;
   }

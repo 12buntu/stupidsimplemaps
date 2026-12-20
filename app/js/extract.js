@@ -104,6 +104,9 @@ export async function extractPMTiles(source, bbox, minZ, maxZ, writer, { onProgr
       doneBytes += c.length;
       doneTiles += c.tiles.length;
     }
+    // Wait for this range to reach the disk: a write error (disk full) stops the copy here, and
+    // fetched bytes don't pile up in memory faster than they are written.
+    await writer.drain?.();
     onProgress?.({ phase: 'tiles', done: doneBytes, total: totalBytes, tiles: doneTiles });
   }, signal);
 
@@ -147,7 +150,7 @@ export async function extractXYZ(template, bbox, minZ, maxZ, writer, { onProgres
       const data = new Uint8Array(await res.arrayBuffer());
       bytes += data.length;
       stored++;
-      writer.addTile(z, x, y, data);
+      await writer.addTile(z, x, y, data);
     } else if (res.status !== 404) throw new Error(`Tile ${z}/${x}/${y}: HTTP ${res.status}`);
     done++;
     onProgress?.({ phase: 'tiles', done, total: all.length });

@@ -138,7 +138,7 @@ export async function openPlanner(root) {
   // CACHE: the draft is autosaved to this browser after every edit, so a reload or a closed tab
   // keeps it. FILE: Ctrl+S writes the GeoJSON file, the copy that lasts.
   const d = cache.loadDraft();
-  let plan = d ? { ...P.emptyPlan(), ...d } : P.emptyPlan();
+  let plan = d || P.emptyPlan();
   const file = new PlanFile();
   await file.restore();
   let cacheOk = true;
@@ -295,6 +295,13 @@ export async function openPlanner(root) {
   const status = (msg) => {
     $('.status').textContent = msg || '';
     $('.status').classList.toggle('hidden', !msg);
+  };
+  // True while an opened file is being fitted to trails. Editing is locked meanwhile: the fit
+  // replaces the whole plan when it finishes, which would throw away edits made in between.
+  let opening = false;
+  const setOpening = (on) => {
+    opening = on;
+    shell.classList.toggle('busy', on);
   };
 
   // ---- sources and map ---------------------------------------------------------------------
@@ -720,6 +727,7 @@ export async function openPlanner(root) {
 
   // ---- map input -----------------------------------------------------------------------------
   map.on('click', (e) => {
+    if (opening) return;
     const hit = hitTest(e.point);
     if (hit?.kind === 'wpt') {
       sel = { kind: 'wpt', id: hit.id };
@@ -759,7 +767,7 @@ export async function openPlanner(root) {
   });
 
   map.on('mousedown', (e) => {
-    if (e.originalEvent.button !== 0) return;
+    if (opening || e.originalEvent.button !== 0) return;
     const hit = hitTest(e.point);
     if (!hit || hit.kind === 'leg') return;
     e.preventDefault(); // no map panning: this drag moves the point
@@ -768,7 +776,7 @@ export async function openPlanner(root) {
   // Touch: a finger that starts on a point drags it; anywhere else it pans the map as usual.
   map.on('touchstart', (e) => {
     lastTouch = Date.now();
-    if (e.points.length !== 1) return;
+    if (opening || e.points.length !== 1) return;
     const hit = hitTest(e.point);
     if (!hit || hit.kind === 'leg') return;
     e.preventDefault();
@@ -819,6 +827,7 @@ export async function openPlanner(root) {
   map.on('mouseup', endDrag);
   window.addEventListener('mouseup', endDrag);
   map.on('contextmenu', (e) => {
+    if (opening) return;
     const hit = hitTest(e.point);
     if (!hit || hit.kind === 'leg') return;
     e.preventDefault();
@@ -842,7 +851,7 @@ export async function openPlanner(root) {
       openFile();
       return;
     }
-    if (typing(document.activeElement)) return;
+    if (opening || typing(document.activeElement)) return;
     if (mod && k === 'z') {
       ev.preventDefault();
       ev.shiftKey ? redo() : undo();
@@ -1280,7 +1289,6 @@ export async function openPlanner(root) {
     $('.open-error').textContent = msg || '';
     $('.open-error').classList.toggle('hidden', !msg);
   };
-  let opening = false;
   /**
    * Replace the plan with one read from GeoJSON. `from`: {handle, name} for a file (it becomes the
    * save target when the browser gave a handle), {trip: meta} for a trip on this device, or nothing
@@ -1294,7 +1302,7 @@ export async function openPlanner(root) {
     const b = bboxOf({ type: 'MultiPoint', coordinates: [...next.lines.flatMap((l) => l.pts.map((p) => p.c)), ...next.points.map((p) => p.c)] });
     if (b) map.fitBounds(b, { padding: 40, maxZoom: 15 });
     if (raw.size && prefs.importMode !== 'exact' && trails) {
-      opening = true;
+      setOpening(true);
       try {
         let k = 0;
         for (const l of next.lines) {
@@ -1303,7 +1311,7 @@ export async function openPlanner(root) {
           l.pts = await fitToTrails(raw.get(l.id));
         }
       } finally {
-        opening = false;
+        setOpening(false);
         status('');
       }
     }
@@ -1447,7 +1455,15 @@ export async function openPlanner(root) {
     return pts.length ? bboxOf({ type: 'MultiPoint', coordinates: pts }) : null;
   }
 
-  renderAll();
+  try {
+    renderAll();
+  } catch (e) {
+    // A saved draft this version can't draw must not stop the page from loading on every visit.
+    console.error('Dropping a saved draft that failed to load', e);
+    cache.clearDraft();
+    plan = P.emptyPlan();
+    renderAll();
+  }
   renderSaveState();
   // The app's main menu links here with #trip=<id> to edit one of its trips.
   const editId = /^#trip=(.+)$/.exec(location.hash)?.[1];

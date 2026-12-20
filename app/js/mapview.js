@@ -39,11 +39,11 @@ export async function openTrip(root, id) {
         <button class="btn round" data-act="share" aria-label="Share this trip"><svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14V2M5.5 6.5 10 2l4.5 4.5M6 10H3v10h14V10h-3"/></svg></button>
         <button class="btn round" data-act="settings" aria-label="Settings">⚙︎</button>
       </div>
-      <button class="timer-chip hidden" aria-label="Pacing timer"></button>
+      <button class="timer-chip hidden"></button>
       <div class="fabs">
-        <button class="btn round" data-act="locate" aria-label="Show my location">◎</button>
-        <button class="btn round" data-act="compass" aria-label="Compass heading">➤</button>
-        <button class="btn round" data-act="route" aria-label="Route between two points">⤳</button>
+        <button class="btn round" data-act="locate" aria-pressed="false" aria-label="Show my location">◎</button>
+        <button class="btn round" data-act="compass" aria-pressed="false" aria-label="Compass heading">➤</button>
+        <button class="btn round" data-act="route" aria-pressed="false" aria-label="Route between two points">⤳</button>
         <button class="btn round" data-act="timer" aria-label="Pacing timer"><svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="13" r="7.2"/><path d="M8 2h4M10 2v3.8M10 13V9M16.2 6.8l1.3-1.3"/></svg></button>
       </div>
       <div class="sheet hidden" id="sheet"></div>
@@ -178,6 +178,9 @@ export async function openTrip(root, id) {
     const fabs = shell.querySelector('.fabs');
     fabs.style.bottom = sheet.classList.contains('hidden') ? '' : `${sheet.offsetHeight + 12}px`;
   }
+  // The sheet also changes height on rotation, minimising and content changes.
+  const sheetSize = new ResizeObserver(() => placeFabs());
+  sheetSize.observe(sheet);
   function closeSheet() {
     sheet.classList.add('hidden');
     shown = null;
@@ -451,7 +454,7 @@ export async function openTrip(root, id) {
       return;
     }
     state.mode = 'route';
-    shell.querySelector('[data-act=route]').classList.add('on');
+    setPressed(shell.querySelector('[data-act=route]'), 'on', true);
     selectLine('');
     state.stops = [];
     setMark('A', A || null);
@@ -461,7 +464,7 @@ export async function openTrip(root, id) {
 
   function exitRoute() {
     state.mode = 'browse';
-    shell.querySelector('[data-act=route]').classList.remove('on');
+    setPressed(shell.querySelector('[data-act=route]'), 'on', false);
     state.stops = [];
     setMark('A', null);
     setMark('B', null);
@@ -588,12 +591,13 @@ export async function openTrip(root, id) {
   map.on('dragstart', () => {
     if (state.follow) {
       state.follow = false;
-      shell.querySelector('[data-act=locate]').classList.remove('follow');
+      setPressed(shell.querySelector('[data-act=locate]'), 'follow', false);
     }
   });
 
   // ---- GPS: only while the app is on screen ----------------------------------------------
   let watchId = null;
+  let disposed = false;
   const startGps = () => {
     if (watchId != null || !('geolocation' in navigator)) return;
     watchId = navigator.geolocation.watchPosition(onPosition, onGpsError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
@@ -605,6 +609,7 @@ export async function openTrip(root, id) {
   async function onPosition(pos) {
     const c = [pos.coords.longitude, pos.coords.latitude];
     const ele = sampler ? await sampler.elevation(c[0], c[1]) : null;
+    if (disposed) return; // a fix that was in flight when the trip closed
     state.me = ele != null ? [...c, ele] : c;
     state.accuracy = pos.coords.accuracy;
     renderMe();
@@ -645,7 +650,7 @@ export async function openTrip(root, id) {
     setTripSetting(id, 'gps', true);
     startGps();
     state.follow = !state.follow;
-    ev.currentTarget.classList.toggle('follow', state.follow);
+    setPressed(ev.currentTarget, 'follow', state.follow);
     if (state.follow && state.me) map.easeTo({ center: state.me, zoom: Math.max(map.getZoom(), 14) });
     else if (!state.me) toast('Finding your location…');
   };
@@ -665,9 +670,16 @@ export async function openTrip(root, id) {
     else if (e.absolute && e.alpha != null) hd = 360 - e.alpha;
     if (hd == null) return;
     compassSeen = true;
-    state.heading = Math.round((((hd + screenAngle()) % 360) + 360) % 360);
-    renderMe();
+    const heading = Math.round((((hd + screenAngle()) % 360) + 360) % 360);
+    if (heading === state.heading) return;
+    state.heading = heading;
+    // Orientation events come at up to 60 Hz: redraw the GPS layer at most once per frame.
+    meFrame ||= requestAnimationFrame(() => {
+      meFrame = 0;
+      if (!disposed) renderMe();
+    });
   };
+  let meFrame = 0;
   const stopCompass = () => {
     compassOn = false;
     clearTimeout(compassCheck);
@@ -675,7 +687,7 @@ export async function openTrip(root, id) {
     window.removeEventListener('deviceorientationabsolute', onOrientation);
     state.heading = null;
     renderMe();
-    shell.querySelector('[data-act=compass]').classList.remove('on');
+    setPressed(shell.querySelector('[data-act=compass]'), 'on', false);
   };
   shell.querySelector('[data-act=compass]').onclick = async (ev) => {
     const btn = ev.currentTarget;
@@ -696,7 +708,7 @@ export async function openTrip(root, id) {
     window.addEventListener('ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation', onOrientation);
     compassOn = true;
     compassSeen = false;
-    btn.classList.add('on');
+    setPressed(btn, 'on', true);
     if (!state.gps) shell.querySelector('[data-act=locate]').click();
     compassCheck = setTimeout(() => {
       if (compassOn && !compassSeen) {
@@ -769,8 +781,12 @@ export async function openTrip(root, id) {
   }
 
   return () => {
+    disposed = true;
     document.documentElement.classList.remove('on-map');
     stopGps();
+    cancelAnimationFrame(meFrame);
+    sheetSize.disconnect();
+    if (window.__ssmMap === map) delete window.__ssmMap;
     timer.dispose();
     document.removeEventListener('visibilitychange', onVisibility);
     clearTimeout(compassCheck);
@@ -778,6 +794,12 @@ export async function openTrip(root, id) {
     window.removeEventListener('deviceorientationabsolute', onOrientation);
     map.remove();
   };
+}
+
+/** Toggle button state: the look (class) and what screen readers hear (aria-pressed) together. */
+function setPressed(btn, cls, on) {
+  btn.classList.toggle(cls, on);
+  btn.setAttribute('aria-pressed', String(on));
 }
 
 function addArrowImage(map) {

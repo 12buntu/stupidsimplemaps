@@ -1,5 +1,5 @@
 // App entry: routing between the trip list, the importer and a trip's map.
-import { listTrips, deleteTrip } from './opfs.js';
+import { listTrips, deleteTrip, sweepIncomplete } from './opfs.js';
 import { h, esc, formatBytes } from './ui.js';
 import { loadConfig } from './sources.js';
 import { tagRoot, lockPageZoom, isStandalone, separateAppStorage, canPromptInstall, promptInstall, onInstallChange, installSteps } from './platform.js';
@@ -36,8 +36,12 @@ async function render() {
   }
 }
 
+// Once per launch: storage left behind by saves that were killed (app closed mid-download).
+let swept = null;
+
 async function renderList() {
   document.title = 'Stupid Simple Maps';
+  await (swept ||= sweepIncomplete().catch(() => {}));
   const trips = await listTrips();
   const est = await navigator.storage.estimate?.().catch(() => null);
   const persisted = await navigator.storage.persisted?.().catch(() => false);
@@ -49,10 +53,12 @@ async function renderList() {
       <ul class="trips">
         ${trips.map((t) => `
           <li data-id="${esc(t.id)}">
-            <a href="#/trip/${encodeURIComponent(t.id)}" class="${t.broken ? 'disabled' : ''}">
+            ${t.broken
+              ? `<div class="broken"><b>${esc(t.name)}</b><span>Did not finish saving</span></div>`
+              : `<a href="#/trip/${encodeURIComponent(t.id)}">
               <b>${esc(t.name)}</b>
-              <span>${t.broken ? 'Did not finish saving' : `${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}`}</span>
-            </a>
+              <span>${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}</span>
+            </a>`}
             ${t.broken ? '' : `<a class="btn small" href="plan/#trip=${encodeURIComponent(t.id)}" aria-label="Edit in the trip planner">Edit</a>`}
             <button class="btn small" data-x="del" aria-label="Delete">Delete</button>
           </li>`).join('')}
@@ -152,19 +158,38 @@ onInstallChange(() => {
 window.addEventListener('hashchange', render);
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) {
-  // A new version installs in the background and takes over at once, but this page keeps running
-  // the code it started with: offer a reload. Check for updates whenever the app comes back to
-  // the screen too (a Home Screen app is often resumed, not relaunched).
-  const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || document.querySelector('.update-ready')) return;
+  // A new version installs in the background and then waits: this page keeps the code it started
+  // with (mixing old and new modules breaks things). Offer a button that switches and reloads.
+  // Check for updates whenever the app comes back to the screen too (a Home Screen app is often
+  // resumed, not relaunched).
+  let switching = false;
+  const hadController = !!navigator.serviceWorker.controller; // false on the very first visit
+  const offerUpdate = (worker) => {
+    if (!navigator.serviceWorker.controller || document.querySelector('.update-ready')) return;
     const b = document.createElement('button');
     b.className = 'update-ready';
-    b.textContent = 'App updated · tap to reload';
-    b.onclick = () => location.reload();
+    b.textContent = worker ? 'Update ready · tap to reload' : 'App updated · tap to reload';
+    b.onclick = () => {
+      if (!worker) return location.reload();
+      b.disabled = true;
+      switching = true;
+      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+      worker.postMessage('skipWaiting');
+    };
     document.body.append(b);
+  };
+  // Switched from another tab: this one now runs on the new version's files, so reload soon.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (switching || !hadController) return;
+    document.querySelector('.update-ready')?.remove();
+    offerUpdate(null);
   });
   navigator.serviceWorker.register('./sw.js').then((reg) => {
+    if (reg.waiting) offerUpdate(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => w.state === 'installed' && offerUpdate(w));
+    });
     document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && reg.update().catch(() => {}));
   }).catch((e) => console.warn('SW registration failed', e));
 }

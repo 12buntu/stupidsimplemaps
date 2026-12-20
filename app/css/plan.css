@@ -4,6 +4,8 @@
 #planmap canvas { cursor: crosshair; }
 .planner .maplibregl-ctrl-group { border-radius: var(--r); background: var(--card); }
 .plan-side { overflow: auto; padding: 12px 16px 24px; background: var(--ground); border-left: 1px solid var(--line); }
+/* Fitting an opened file to trails: the panel is locked until the new plan replaces the old. */
+.planner.busy .plan-side > :not(.status):not(header) { pointer-events: none; opacity: .5; }
 .plan-side header { display: flex; align-items: center; gap: 10px; }
 .plan-side header h2 { flex: 1; margin: 6px 0; font-size: 20px; }
 .plan-side h3 { margin: 18px 0 6px; font-size: 15px; }

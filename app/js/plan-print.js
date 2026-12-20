@@ -98,9 +98,9 @@ export function openPrintDialog({ map, features, name, prefs }) {
       const pages = await renderMapPages(map, pp, ctx, (i, n) => status(`Drawing map page ${i} of ${n}…`));
       if (o.profiles) pages.push(...(await renderProfilePages(o.paper, ctx)));
       status('Making the PDF…');
-      const pdf = K.makePdf(pages, { title: ctx.name });
-      download(new Blob([pdf], { type: 'application/pdf' }), `${fileSafe(ctx.name)}.pdf`);
-      status(`Done: ${pages.length} page${pages.length === 1 ? '' : 's'}, ${(pdf.length / 1048576).toFixed(1)} MB. Check your downloads.`);
+      const pdf = new Blob(K.makePdfParts(pages, { title: ctx.name }), { type: 'application/pdf' });
+      download(pdf, `${fileSafe(ctx.name)}.pdf`);
+      status(`Done: ${pages.length} page${pages.length === 1 ? '' : 's'}, ${(pdf.size / 1048576).toFixed(1)} MB. Check your downloads.`);
     } catch (e) {
       console.error(e);
       status(`Couldn't make the PDF: ${e.message}`);
@@ -146,16 +146,21 @@ function attribution(style) {
   return [...seen].join(' · ');
 }
 
-function idle(m) {
+/** Resolves true when every tile has drawn, false after `ms` (draw whatever arrived rather than hang). */
+function idle(m, ms = IDLE_MS) {
   return new Promise((res) => {
-    const t = setTimeout(res, 60_000); // draw whatever arrived rather than hang
-    m.once('idle', () => {
+    const done = (ok) => {
       clearTimeout(t);
-      res();
-    });
+      m.off('idle', onIdle);
+      res(ok);
+    };
+    const onIdle = () => done(true);
+    const t = setTimeout(() => done(false), ms);
+    m.once('idle', onIdle);
     m.triggerRepaint();
   });
 }
+const IDLE_MS = 20_000;
 
 async function renderMapPages(map, pp, ctx, progress) {
   const { L, grid, scale } = pp;
@@ -179,6 +184,9 @@ async function renderMapPages(map, pp, ctx, progress) {
     canvasContextAttributes: { preserveDrawingBuffer: true, antialias: true },
   });
   useDots(pm);
+  // Safari drops WebGL contexts under memory pressure; a lost context draws blank pages.
+  let lost = false;
+  pm.getCanvas().addEventListener('webglcontextlost', () => (lost = true));
   await fontsReady();
   const out = [];
   try {
@@ -190,7 +198,8 @@ async function renderMapPages(map, pp, ctx, progress) {
       progress(i + 1, grid.pages.length);
       const page = grid.pages[i];
       pm.jumpTo({ center: page.center, zoom: grid.zoom });
-      await idle(pm);
+      const complete = await idle(pm);
+      if (lost) throw new Error('the browser ran out of graphics memory. Try fewer pages or a smaller scale.');
       const { canvas, g } = blankPage(L.w, L.h);
       const f = L.frame;
       g.drawImage(pm.getCanvas(), px(f.x), px(f.y), px(f.w), px(f.h));
@@ -199,6 +208,7 @@ async function renderMapPages(map, pp, ctx, progress) {
       g.strokeRect(px(f.x), px(f.y), px(f.w), px(f.h));
       header(g, L.w, ctx.name, grid.pages.length > 1 ? `Map ${i + 1} of ${grid.pages.length} · row ${page.row + 1}, column ${page.col + 1}` : '');
       mapFooter(g, L, { scale, mPerIn: K.metersPerInch(grid.zoom, page.center[1]), units: ctx.units, credits });
+      if (!complete) incompleteNote(g, f);
       out.push(await toPage(canvas, L.w, L.h));
     }
   } finally {
@@ -237,6 +247,20 @@ function header(g, wIn, title, right) {
     g.fillStyle = C.bark;
     g.fillText(right, px(wIn - K.MARGIN_IN), y);
   }
+}
+
+/** Said on the page itself, so a printout with missing tiles isn't mistaken for a complete map. */
+function incompleteNote(g, f) {
+  const text = 'Some map tiles did not load in time: this page may be incomplete.';
+  font(g, 8, 600);
+  const w = g.measureText(text).width + pt(12);
+  const x = px(f.x + f.w) - w - pt(6);
+  const y = px(f.y) + pt(6);
+  g.fillStyle = 'rgba(255,255,255,.9)';
+  g.fillRect(x, y, w, pt(16));
+  g.fillStyle = C.ember;
+  g.textAlign = 'left';
+  g.fillText(text, x + pt(6), y + pt(11.5));
 }
 
 function mapFooter(g, L, { scale, mPerIn, units, credits }) {
@@ -279,8 +303,10 @@ function mapFooter(g, L, { scale, mPerIn, units, credits }) {
   g.textAlign = 'right';
   g.fillStyle = C.bark;
   font(g, 6.5);
-  const text = `${credits}${credits ? ' · ' : ''}Printed ${new Date().toLocaleDateString()} · Stupid Simple Maps`;
-  const rows = wrap(g, text, room).slice(0, 3);
+  // Data credits are required, so they always print in full; the date and app name fill any
+  // room left in the first three rows.
+  const creditRows = credits ? wrap(g, credits, room) : [];
+  const rows = [...creditRows, ...wrap(g, `Printed ${new Date().toLocaleDateString()} · Stupid Simple Maps`, room)].slice(0, Math.max(3, creditRows.length));
   rows.forEach((r, i) => g.fillText(r, right, px(top + 0.08) + i * pt(8.5)));
 }
 
@@ -560,7 +586,9 @@ function drawChart(g, x0, y0, w, hgt, prof, marks, units) {
 
 async function toPage(canvas, wIn, hIn) {
   const blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Page image failed (too large?)'))), 'image/jpeg', JPEG_Q));
-  return { w: wIn * 72, h: hIn * 72, jpeg: new Uint8Array(await blob.arrayBuffer()), px: [canvas.width, canvas.height] };
+  const size = [canvas.width, canvas.height];
+  canvas.width = canvas.height = 0; // Safari holds canvas memory until then, and caps the total
+  return { w: wIn * 72, h: hIn * 72, jpeg: new Uint8Array(await blob.arrayBuffer()), px: size };
 }
 
 const fileSafe = (s) => s.replace(/[^\w .-]+/g, '').trim().replace(/\s+/g, '-') || 'trip';

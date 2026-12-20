@@ -15,6 +15,7 @@
 
 import { listTrips, readJSON as readTripJSON, writeJSON as writeTripJSON } from './opfs.js';
 import { summarize } from './geojson.js';
+import { sanitizePlan } from './plan-core.js';
 
 const DRAFT_KEY = 'ssm:plan:draft';
 const PREFS_KEY = 'ssm:plan:prefs';
@@ -43,8 +44,15 @@ export const cache = {
   kind: 'cache',
   /** The autosaved draft, or null. */
   loadDraft() {
-    const d = readJSON(DRAFT_KEY);
-    return d && Array.isArray(d.lines) && Array.isArray(d.points) ? d : null;
+    return sanitizePlan(readJSON(DRAFT_KEY)); // malformed parts dropped, null if not a plan
+  },
+  /** Forget a draft that can't be drawn, so it doesn't break every later visit. */
+  clearDraft() {
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* storage blocked: nothing to clear */
+    }
   },
   /** Autosave after every edit. Returns false when the browser refused (the edit is kept in memory). */
   saveDraft: (plan) => writeJSON(DRAFT_KEY, plan),

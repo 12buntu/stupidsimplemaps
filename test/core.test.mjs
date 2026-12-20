@@ -107,3 +107,31 @@ test('graph: same-edge route and fastest beats shortest over a big climb', () =>
   const r = route(g, snapToGraph(g, S), snapToGraph(g, T));
   assert.ok(r.coords.some((c) => c[0] > M), 'takes the flat detour');
 });
+
+test('snapToGraph with the grid index finds the same edge as scanning every edge', () => {
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const lines = Array.from({ length: 60 }, (_, i) => {
+    let p = [-81.8 + rnd() * 0.1, 36.1 + rnd() * 0.1];
+    return { id: i, coords: Array.from({ length: 8 }, () => (p = [p[0] + (rnd() - 0.5) * 0.004, p[1] + (rnd() - 0.5) * 0.004])) };
+  });
+  const g = buildGraph(lines);
+  const plain = { ...g, egrid: undefined };
+  for (let k = 0; k < 300; k++) {
+    // mostly inside the network, some far outside it
+    const p = k % 10 ? [-81.8 + rnd() * 0.1, 36.1 + rnd() * 0.1] : [-82.5 + rnd() * 2, 35.5 + rnd() * 2];
+    const a = snapToGraph(g, p);
+    const b = snapToGraph(plain, p);
+    assert.equal(a.edge, b.edge);
+    assert.ok(Math.abs(a.dist - b.dist) < 1e-9);
+  }
+});
+
+test('route between unconnected pieces returns null without searching', () => {
+  const g = buildGraph([
+    { id: 'a', coords: [[-81.7, 36.2], [-81.69, 36.2]] },
+    { id: 'b', coords: [[-81.6, 36.2], [-81.59, 36.2]] },
+  ]);
+  assert.notEqual(g.comp[g.edges[0].u], g.comp[g.edges[g.edges.length - 1].u]);
+  assert.equal(route(g, snapToGraph(g, [-81.695, 36.2]), snapToGraph(g, [-81.595, 36.2])), null);
+});

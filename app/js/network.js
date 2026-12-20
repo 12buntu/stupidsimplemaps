@@ -38,7 +38,7 @@ function tidyProps(p) {
 export function trailLabel(props) {
   if (props.name) return props.name;
   if (props.route) return props.route;
-  const kinds = { track: 'Track', bridleway: 'Bridleway', steps: 'Steps', cycleway: 'Bike path', footway: 'Footpath' };
+  const kinds = { track: 'Track', bridleway: 'Bridleway', steps: 'Steps', cycleway: 'Bike path', footway: 'Footpath', road: 'Road' };
   return kinds[props.kind] || 'Unnamed trail';
 }
 

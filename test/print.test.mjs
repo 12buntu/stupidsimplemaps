@@ -81,3 +81,11 @@ test('marksAlong ignores a later pass that is much farther off (switchbacks)', (
   const marks = K.marksAlong(coords, [[-81.689, 36.2]]);
   assert.equal(marks.length, 1);
 });
+
+test('makePdfParts holds the same bytes as makePdf', async () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9]);
+  const pages = [{ w: 612, h: 792, jpeg, px: [10, 10] }];
+  const whole = K.makePdf(pages, { title: 't' });
+  const parts = new Uint8Array(await new Blob(K.makePdfParts(pages, { title: 't' })).arrayBuffer());
+  assert.deepEqual(parts, whole);
+});
