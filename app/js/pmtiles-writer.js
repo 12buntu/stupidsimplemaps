@@ -65,6 +65,8 @@ export class PMTilesWriter {
    * for the same content, e.g. the tile's offset in the source archive.
    */
   addTile(z, x, y, bytes, contentKey) {
+    // A failed write (disk full) stops the copy at the next tile instead of at finish().
+    if (this.error) throw this.error;
     const tileId = zxyToTileId(z, x, y);
     this.minZoom = Math.min(this.minZoom, z);
     this.maxZoom = Math.max(this.maxZoom, z);
@@ -78,7 +80,18 @@ export class PMTilesWriter {
     this.dataLen += data.length;
     this.entries.push({ tileId, offset, length: data.length });
     if (contentKey !== undefined) this.contents.set(contentKey, { offset, length: data.length });
-    this.queue = this.queue.then(() => this.sink.write(RESERVED + offset, data));
+    this.queue = this.queue
+      .then(() => this.sink.write(RESERVED + offset, data))
+      .catch((e) => {
+        this.error ||= e;
+        throw this.error;
+      });
+    this.queue.catch(() => {}); // reported through addTile/finish, not as unhandled
+    return this.queue;
+  }
+
+  /** Resolves when every tile so far is written; rejects with the first write error. */
+  drain() {
     return this.queue;
   }
 

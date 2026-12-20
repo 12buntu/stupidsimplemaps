@@ -17,9 +17,15 @@ self.addEventListener('install', (event) => {
         const res = await fetch(url, { cache: 'reload' });
         if (!res.ok) throw new Error(`${u}: HTTP ${res.status}`);
         await c.put(u, res);
-      })))
-      .then(() => self.skipWaiting()),
+      }))),
   );
+  // No skipWaiting() here: an open page lazy-loads modules (map, importer, share) and must keep
+  // getting the versions it started with. The new version waits until every page has closed, or
+  // until the page's "Update ready" button asks for it (message below) and then reloads.
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data === 'skipWaiting') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {

@@ -102,7 +102,10 @@ class Ways(osmium.SimpleHandler):
         w0, s0, e0, n0 = self.bbox
         if all(not (w0 <= x <= e0 and s0 <= y <= n0) for x, y in coords):
             return
-        props = {'src': 'osm', 'kind': hw if hw in TRAIL_HIGHWAYS else 'path'}
+        # Ways that are only here because a hiking route uses them: a road walk is a road, not a
+        # trail (shown as such in the app); members without a highway tag stay 'path'.
+        kind = hw if hw in TRAIL_HIGHWAYS else 'road' if hw else 'path'
+        props = {'src': 'osm', 'kind': kind}
         name = t.get('name')
         if name:
             props['name'] = name

@@ -22,6 +22,31 @@ export function emptyPlan() {
   return { name: '', lines: [], points: [], active: null };
 }
 
+const isLonLat = (c) => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90;
+
+/**
+ * A plan read back from storage, with anything malformed dropped: lines keep only well-formed
+ * control points, waypoints need a position. Returns null when it isn't a plan at all.
+ */
+export function sanitizePlan(d) {
+  if (!d || typeof d !== 'object' || !Array.isArray(d.lines) || !Array.isArray(d.points)) return null;
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const lines = d.lines
+    .filter((l) => l && typeof l === 'object' && Array.isArray(l.pts))
+    .map((l, i) => ({
+      ...l,
+      id: str(l.id) || newId('l'),
+      name: str(l.name),
+      color: /^#[0-9a-f]{3,8}$/i.test(l.color) ? l.color : LINE_COLORS[i % LINE_COLORS.length],
+      pts: l.pts.filter((p) => p && isLonLat(p.c)).map((p) => ({ ...p, c: p.c.slice(0, 2), snap: snapValue(p.snap) })),
+    }));
+  const points = d.points
+    .filter((p) => p && isLonLat(p.c))
+    .map((p) => ({ ...p, id: str(p.id) || newId('w'), name: str(p.name), description: str(p.description), c: p.c.slice(0, 2) }));
+  const active = lines.some((l) => l.id === d.active) ? d.active : (lines[0]?.id ?? null);
+  return { ...emptyPlan(), name: str(d.name), lines, points, active };
+}
+
 export function addLine(plan, name) {
   const n = plan.lines.length;
   const line = { id: newId('l'), name: name || (n ? `Line ${n + 1}` : 'Route'), color: LINE_COLORS[n % LINE_COLORS.length], pts: [] };

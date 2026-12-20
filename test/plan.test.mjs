@@ -206,3 +206,22 @@ test('splitLegsByRepeat keeps every coordinate and splits at run edges', () => {
   }
   assert.ok(parts.some((p) => p.rep === 1) && parts.some((p) => p.rep === 0));
 });
+
+test('sanitizePlan drops malformed parts of a saved draft instead of failing', () => {
+  assert.equal(P.sanitizePlan(null), null);
+  assert.equal(P.sanitizePlan({ lines: 'x', points: [] }), null);
+  const good = { id: 'l1', name: 'Route', color: '#e4572e', pts: [{ c: [-81.7, 36.2], snap: true }, { c: [-81.71, 36.21], snap: 'r' }] };
+  const p = P.sanitizePlan({
+    name: 7,
+    active: 'gone',
+    lines: [good, { id: 'l2' }, null, { id: 'l3', color: 'red', pts: [{ c: ['a', 1] }, { c: [200, 0] }, { c: [-81, 36], snap: 0 }, 5] }],
+    points: [{ id: 'w1', name: 'Peak', c: [-81.7, 36.2] }, { id: 'w2' }, { c: [1, 95] }],
+  });
+  assert.equal(p.name, '');
+  assert.deepEqual(p.lines.map((l) => l.id), ['l1', 'l3']);
+  assert.deepEqual(p.lines[0].pts, good.pts);
+  assert.deepEqual(p.lines[1].pts, [{ c: [-81, 36], snap: false }]);
+  assert.match(p.lines[1].color, /^#/);
+  assert.deepEqual(p.points.map((w) => w.id), ['w1']);
+  assert.equal(p.active, 'l1');
+});
