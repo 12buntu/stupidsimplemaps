@@ -613,6 +613,9 @@ export async function openTrip(root, id) {
     shell.querySelector('[data-act=locate]').classList.add('on');
   }
   function onGpsError(err) {
+    // A denied watch is dead: forget it, so the next tap on locate (after the person allows
+    // location in Settings) starts a new one instead of doing nothing.
+    if (err.code === 1) stopGps();
     toast(err.code === 1 ? `Location permission denied. ${locationHelp()}` : 'Waiting for GPS…');
   }
   function renderMe() {

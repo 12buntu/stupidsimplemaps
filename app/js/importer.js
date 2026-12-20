@@ -133,8 +133,10 @@ export async function openImporter(root, shared = null) {
     baseBbox = bboxOf(fc);
     if (preset) {
       const r = preset.region;
-      baseBbox = [Math.min(r[0], baseBbox[0]), Math.min(r[1], baseBbox[1]), Math.max(r[2], baseBbox[2]), Math.max(r[3], baseBbox[3])];
-      $('[name=pad]').value = '0';
+      if (r) {
+        baseBbox = [Math.min(r[0], baseBbox[0]), Math.min(r[1], baseBbox[1]), Math.max(r[2], baseBbox[2]), Math.max(r[3], baseBbox[3])];
+        $('[name=pad]').value = '0';
+      }
       if (preset.basemapZoom) $('[name=maxzoom]').value = String(preset.basemapZoom);
       else $('[name=useBasemap]').checked = false;
       if (preset.terrainZoom) $('[name=demzoom]').value = String(preset.terrainZoom);

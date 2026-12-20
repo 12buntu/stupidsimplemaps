@@ -43,7 +43,7 @@ export function normalizeGeoJSON(input) {
       },
     });
   };
-  const keepEle = (coords) => coords.map((c) => (c.length > 2 && isFinite(c[2]) ? [Number(c[0]), Number(c[1]), Number(c[2])] : lonLat(c)));
+  const keepEle = (coords) => coords.map((c) => (c.length > 2 && c[2] !== null && c[2] !== '' && Number.isFinite(Number(c[2])) ? [Number(c[0]), Number(c[1]), Number(c[2])] : lonLat(c)));
 
   const walk = (geom, props) => {
     if (!geom) return;
