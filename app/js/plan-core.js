@@ -7,7 +7,7 @@
 // separately (routeLeg) and cached by their key, so moving one point only re-routes its two legs.
 
 import { buildGraph, snapToGraph, route } from './graph.js';
-import { bboxOf, densify, haversine, padBbox, cumulativeDistance, projectOnSegment } from './geo.js';
+import { bboxOf, densify, haversine, padBbox, cumulativeDistance, projectOnSegment, makeProjector } from './geo.js';
 import { simplify } from './share.js';
 
 export const LINE_COLORS = ['#e4572e', '#7b3fa0', '#1b8a5a', '#b8860b', '#c2185b', '#00838f'];
@@ -109,6 +109,117 @@ export function routeLeg(net, a, b, { maxSnapM = MAX_SNAP_M } = {}) {
 export function joinLegs(legCoords) {
   const out = [];
   for (const c of legCoords) out.push(...(out.length ? c.slice(1) : c));
+  return out;
+}
+
+/**
+ * Where a line goes over ground it already covered (out-and-backs, the stem of a key/lollipop).
+ * A vertex is "repeated" when it lies within `tolM` of a part of the line at least `gapM` away
+ * along it; runs shorter than `minM` (trail crossings) are dropped and gaps shorter than `minM`
+ * between runs are filled.
+ * @param coords [lon, lat] of the whole line, densified (segments of DENSIFY_M or less)
+ * @returns {seg: Uint8Array (1 per repeated segment, coords.length - 1 long), length: m repeated}
+ */
+export function repeatedSegments(coords, { tolM = 12, gapM = 60, minM = 60 } = {}) {
+  const n = coords.length;
+  const seg = new Uint8Array(Math.max(0, n - 1));
+  if (n < 3) return { seg, length: 0 };
+  const proj = makeProjector(coords[0][1]);
+  const P = coords.map(proj.fwd);
+  const d = cumulativeDistance(coords);
+  // Segments bucketed in a grid, so each vertex only checks its neighbourhood.
+  const cell = 30;
+  const grid = new Map();
+  const key = (x, y) => `${x},${y}`;
+  for (let j = 0; j < n - 1; j++) {
+    const [a, b] = [P[j], P[j + 1]];
+    const x0 = Math.floor((Math.min(a[0], b[0]) - tolM) / cell), x1 = Math.floor((Math.max(a[0], b[0]) + tolM) / cell);
+    const y0 = Math.floor((Math.min(a[1], b[1]) - tolM) / cell), y1 = Math.floor((Math.max(a[1], b[1]) + tolM) / cell);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const k = key(x, y);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(j);
+    }
+  }
+  const rep = new Uint8Array(n);
+  const tol2 = tolM * tolM;
+  for (let i = 0; i < n; i++) {
+    const list = grid.get(key(Math.floor(P[i][0] / cell), Math.floor(P[i][1] / cell)));
+    if (!list) continue;
+    for (const j of list) {
+      if (d[j + 1] > d[i] - gapM && d[j] < d[i] + gapM) continue; // the line right here
+      if (projectOnSegment(P[i], P[j], P[j + 1]).d2 <= tol2) {
+        rep[i] = 1;
+        break;
+      }
+    }
+  }
+  for (let k = 0; k < n - 1; k++) seg[k] = rep[k] & rep[k + 1];
+  // Runs of equal flags as [start, end) segment ranges, then smooth: fill short gaps, drop short runs.
+  const runs = () => {
+    const out = [];
+    for (let k = 0; k < n - 1;) {
+      let e = k;
+      while (e < n - 1 && seg[e] === seg[k]) e++;
+      out.push({ v: seg[k], s: k, e, len: d[e] - d[k] });
+      k = e;
+    }
+    return out;
+  };
+  for (const r of runs()) if (!r.v && r.s > 0 && r.e < n - 1 && r.len < minM) seg.fill(1, r.s, r.e);
+  let length = 0;
+  for (const r of runs()) {
+    if (r.v && r.len < minM) seg.fill(0, r.s, r.e);
+    else if (r.v) length += r.len;
+  }
+  return { seg, length };
+}
+
+/**
+ * Direction of a loop (a line that ends within `closeM` of its start): 'clockwise' or
+ * 'counterclockwise' by the signed area it encloses; null for lines that aren't loops.
+ * Retraced parts (the stem of a key-shaped route) enclose nothing, so they don't count.
+ * @param repeatedM length of the line that repeats itself (repeatedSegments().length); the rest
+ *   must be at least 300 m and enclose a real area to count as a loop.
+ */
+export function loopDirection(coords, { closeM = 150, repeatedM = repeatedSegments(coords).length } = {}) {
+  if (coords.length < 4 || haversine(coords[0], coords.at(-1)) > closeM) return null;
+  const U = cumulativeDistance(coords).at(-1) - repeatedM;
+  if (U < 300) return null;
+  const proj = makeProjector(coords[0][1]);
+  const P = coords.map(proj.fwd);
+  let a = 0;
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i];
+    const q = P[(i + 1) % P.length];
+    a += (p[0] - P[0][0]) * (q[1] - P[0][1]) - (q[0] - P[0][0]) * (p[1] - P[0][1]);
+  }
+  if (Math.abs(a / 2) < 0.01 * U * U) return null; // a thin sliver: an out-and-back, not a loop
+  return a < 0 ? 'clockwise' : 'counterclockwise';
+}
+
+/**
+ * Split each leg's coordinates where the line starts or stops repeating itself.
+ * @param legCoords coordinates of each leg (joined as joinLegs() does)
+ * @param seg       repeatedSegments(joinLegs(legCoords)).seg
+ * @returns [{leg (index), rep (0|1), coords}]
+ */
+export function splitLegsByRepeat(legCoords, seg) {
+  const out = [];
+  let base = 0; // index of the leg's first coordinate in the joined line
+  legCoords.forEach((c, leg) => {
+    let s = 0;
+    for (let k = 1; k <= c.length - 1; k++) {
+      const v = seg[base + k - 1] ?? 0;
+      const next = k < c.length - 1 ? seg[base + k] ?? 0 : -1;
+      if (next !== v) {
+        out.push({ leg, rep: v, coords: c.slice(s, k + 1) });
+        s = k;
+      }
+    }
+    if (c.length === 1) out.push({ leg, rep: 0, coords: c });
+    base += c.length - 1;
+  });
   return out;
 }
 
