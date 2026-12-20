@@ -8,6 +8,8 @@ import { tripSetting, setTripSetting } from './opfs.js';
 import { timerElapsed, suggestPace, formatClock, formatDuration, formatDistance } from './timing.js';
 import { haversine } from './geo.js';
 
+const ICON = '<svg width="13" height="14" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="13" r="7.2"/><path d="M8 2h4M10 2v3.8M10 13V9M16.2 6.8l1.3-1.3"/></svg>';
+
 export function pacingTimer({ id, chip, showSheet, isOpen, getMe, ensureGps, routeBetween, prefs, setPace, units }) {
   let t = tripSetting(id, 'timer', null);
   const save = () => (t ? setTripSetting(id, 'timer', t) : localStorage.removeItem(`ssm:trip:${id}:timer`));
@@ -18,7 +20,7 @@ export function pacingTimer({ id, chip, showSheet, isOpen, getMe, ensureGps, rou
     chip.classList.toggle('hidden', !live);
     chip.classList.toggle('paused', !!t?.pausedAt);
     const txt = formatClock(timerElapsed(t));
-    if (live) chip.textContent = `⏱ ${txt}`;
+    if (live) chip.innerHTML = `${ICON} ${txt}`;
     const clock = isOpen() && document.querySelector('.sheet .timer-clock');
     if (clock) clock.textContent = txt;
   }

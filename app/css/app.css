@@ -123,6 +123,7 @@ progress::-moz-progress-bar { background: var(--ember); }
 .trip .maplibregl-ctrl-group { border-radius: var(--r); background: var(--card); }
 .timer-chip { position: absolute; top: calc(60px + var(--safe-top)); left: 50%; transform: translateX(-50%); font: 600 15px var(--mono);
   color: var(--card); background: var(--ember); border: 0; border-radius: calc(var(--r) * 1.4); padding: 5px 12px; box-shadow: 0 1px 4px rgba(24, 61, 43, .3); }
+.timer-chip svg { vertical-align: -1px; }
 .timer-chip.paused { background: var(--bark); }
 .timer-clock { font: 600 40px var(--mono); letter-spacing: -0.02em; margin: 4px 0 8px; }
 .fabs { position: absolute; right: 10px; bottom: calc(110px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 10px; }
