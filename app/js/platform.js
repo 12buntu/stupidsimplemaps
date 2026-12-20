@@ -50,10 +50,10 @@ export function installSteps() {
   if (isIOS)
     return `<li>Tap the browser’s <b>Share</b> button (the square with an arrow; in Safari on iOS 26 it’s under <b>⋯</b> next to the address bar).</li>
       <li>Tap <b>Add to Home Screen</b>. Leave <b>Open as Web App</b> on, then tap <b>Add</b>.</li>
-      <li>Close the browser and open the <b>Maps</b> icon on your Home Screen (not Apple Maps).</li>`;
+      <li>Close the browser and open the <b>Stupid Simple Maps</b> icon on your Home Screen.</li>`;
   if (isAndroid)
     return `<li>Open the browser menu (<b>⋮</b>) and tap <b>Install app</b> or <b>Add to Home screen</b>.</li>
-      <li>Open the <b>Maps</b> icon from your Home screen or app drawer.</li>`;
+      <li>Open the <b>Stupid Simple Maps</b> icon from your Home screen or app drawer.</li>`;
   return '';
 }
 
@@ -89,7 +89,7 @@ export function tagRoot() {
 
 /** Where the person allows location after denying it, worded for their device. */
 export function locationHelp() {
-  if (isIOS) return 'Allow it in Settings › Privacy & Security › Location Services, for the browser or the Maps app.';
+  if (isIOS) return 'Allow it in Settings › Privacy & Security › Location Services, for the browser or the Stupid Simple Maps app.';
   if (isAndroid) return 'Allow it for this site from the icon left of the address, or in the app’s settings (long-press its icon › App info › Permissions).';
   return 'Allow it for this site from the icon left of the address bar.';
 }
