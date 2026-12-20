@@ -70,3 +70,32 @@
 .plan-side .field .muted { display: block; margin-top: 4px; font-size: 13px; }
 .plan-list textarea.desc { margin: 2px 0 0; padding: 3px 6px; font-size: 13px; border-bottom-width: 1px; background: transparent; min-height: 26px; }
 .plan-list textarea.desc:placeholder-shown { color: var(--muted); }
+
+/* Place search: top-left of the map; results drop down under it. */
+.plan-search { position: absolute; z-index: 4; top: 10px; left: 10px; width: min(380px, calc(100% - 70px)); }
+.plan-search form { margin: 0; }
+.plan-search input { width: 100%; margin: 0; padding: 9px 12px; font-size: 15px; background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--r); box-shadow: 0 1px 4px rgba(24, 61, 43, .3); }
+.search-out { margin-top: 4px; max-height: min(50vh, 360px); overflow: auto; background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--r); box-shadow: 0 1px 4px rgba(24, 61, 43, .3); }
+.search-msg { margin: 0; padding: 8px 12px; font-size: 14px; }
+.search-results { list-style: none; margin: 0; padding: 0; }
+.search-results button { display: block; width: 100%; padding: 7px 12px; border: 0; border-top: 1px solid var(--line); background: none;
+  text-align: left; font: inherit; font-size: 14px; color: var(--fg); cursor: pointer; }
+.search-results li:first-child button { border-top: 0; }
+.search-results li[aria-selected=true] button { background: #E4D9BD; }
+.search-results .note { display: block; font-size: 12px; }
+.search-attr { margin: 0; padding: 4px 12px 6px; font-size: 11px; border-top: 1px solid var(--line); }
+.search-pop .maplibregl-popup-content { background: var(--card); border-radius: var(--r); padding: 10px 12px; }
+.pin-card b, .pin-card .pin-coords { display: block; }
+.pin-card .pin-coords { font-family: var(--mono); font-size: 12px; margin: 2px 0 6px; }
+.pin-card .pin-warn { font-size: 12px; margin: 0 0 6px; }
+.pin-card .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+/* Hints that sit at the top of the map go below the search box. */
+.zoom-hint, .sel-bar { top: 58px; }
+@media (max-width: 800px) {
+  .plan-search { left: 8px; top: 8px; width: auto; right: 52px; }
+  .plan-search input { font-size: 16px; } /* no iOS zoom on focus */
+  .zoom-hint { top: 56px; }
+  .sel-bar { top: 100px; }
+}

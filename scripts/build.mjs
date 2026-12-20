@@ -46,7 +46,11 @@ async function walk(dir) {
 await rm(dist, { recursive: true, force: true });
 await cp(path.join(root, 'app'), dist, { recursive: true });
 // Deploy-time config: default basemap source (a .pmtiles URL or a regions.json index).
-await writeFile(path.join(dist, 'config.json'), JSON.stringify({ basemapUrl: process.env.BASEMAP_URL || '' }));
+await writeFile(path.join(dist, 'config.json'), JSON.stringify({
+  basemapUrl: process.env.BASEMAP_URL || '',
+  // Unset = the built-in default (Nominatim); GEOCODER_URL=off turns place search off.
+  ...(process.env.GEOCODER_URL ? { geocoderUrl: process.env.GEOCODER_URL === 'off' ? '' : process.env.GEOCODER_URL } : {}),
+}));
 const vendor = path.join(dist, 'vendor');
 await mkdir(vendor, { recursive: true });
 

@@ -29,6 +29,7 @@ jobs:
       - run: npm run build
         env:
           BASEMAP_URL: ${{ vars.BASEMAP_URL }}
+          GEOCODER_URL: ${{ vars.GEOCODER_URL }}
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
