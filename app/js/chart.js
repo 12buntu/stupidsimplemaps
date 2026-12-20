@@ -1,4 +1,5 @@
 // Elevation profile chart on a <canvas>. Calls onHover(index | null) as the finger moves.
+// Returns { render(index | null) } to redraw with a marker (null when there is no elevation data).
 
 import { formatDistance, formatElevation } from './timing.js';
 import { C } from './theme.js';
@@ -27,7 +28,7 @@ export function drawProfile(canvas, prof, units, onHover) {
     ctx.fillStyle = C.bark;
     ctx.font = `13px ${FONT}`;
     ctx.fillText('No elevation data for this path', pad.l, cssH / 2);
-    return;
+    return null;
   }
   let lo = prof.min;
   let hi = prof.max;
@@ -104,10 +105,10 @@ export function drawProfile(canvas, prof, units, onHover) {
   };
   render(null);
 
+  // Dragging past either end pins the dot to that end, so a finger can sweep the whole path.
   const pick = (ev) => {
     const r = canvas.getBoundingClientRect();
-    const d = ((ev.clientX - r.left - pad.l) / W) * prof.length;
-    if (d < 0 || d > prof.length) return null;
+    const d = Math.min(Math.max(((ev.clientX - r.left - pad.l) / W) * prof.length, 0), prof.length);
     let lo2 = 0;
     let hi2 = prof.dist.length - 1;
     while (hi2 - lo2 > 1) {
@@ -117,13 +118,21 @@ export function drawProfile(canvas, prof, units, onHover) {
     }
     return d - prof.dist[lo2] < prof.dist[hi2] - d ? lo2 : hi2;
   };
-  canvas.onpointerdown = canvas.onpointermove = (ev) => {
-    const i = pick(ev);
+  const show = (i) => {
     render(i);
     onHover?.(i);
   };
-  canvas.onpointerleave = () => {
-    render(null);
-    onHover?.(null);
+  canvas.onpointerdown = (ev) => {
+    canvas.setPointerCapture?.(ev.pointerId);
+    show(pick(ev));
   };
+  // A mouse hovers without a button down; a finger or pen only moves while touching.
+  canvas.onpointermove = (ev) => {
+    if (ev.pointerType === 'mouse' || canvas.hasPointerCapture?.(ev.pointerId)) show(pick(ev));
+  };
+  // After a finger lifts, the dot stays put so the map can be read; a mouse clears it on leaving.
+  canvas.onpointerleave = (ev) => {
+    if (ev.pointerType === 'mouse') show(null);
+  };
+  return { render };
 }
