@@ -169,7 +169,8 @@ export async function openTrip(root, id) {
 
   function showSheet(html) {
     sheet.innerHTML = `<button class="sheet-close" aria-label="Close">×</button>${html}`;
-    sheet.classList.remove('hidden');
+    sheet.classList.remove('hidden', 'mini');
+    shown = null;
     sheet.querySelector('.sheet-close').onclick = closeSheet;
     placeFabs();
   }
@@ -179,6 +180,7 @@ export async function openTrip(root, id) {
   }
   function closeSheet() {
     sheet.classList.add('hidden');
+    shown = null;
     placeFabs();
     selectLine('');
     map.getSource('hover').setData(EMPTY);
@@ -192,6 +194,7 @@ export async function openTrip(root, id) {
     return {
       p,
       html: `
+      <p class="mini-sum">${formatDistance(p.length, units())} · ↑ ${formatElevation(p.gain, units())} · ↓ ${formatElevation(p.loss, units())}</p>
       <div class="stats">
         <div><b>${formatDistance(p.length, units())}</b><span>distance</span></div>
         <div><b>↑ ${formatElevation(p.gain, units())}</b><span>gain</span></div>
@@ -206,11 +209,43 @@ export async function openTrip(root, id) {
     };
   }
 
+  // The profile in the sheet. The minimized view keeps only the title, a one-line summary and the chart, so the
+  // map stays in sight while a finger scrubs the dot along the path. The choice carries over to the next path.
+  let shown = null; // { p, coords, idx, chart } for the profile in the open sheet
+  let profileMini = false;
   function attachProfile(p, coords) {
-    const canvas = sheet.querySelector('canvas.profile');
-    drawProfile(canvas, p, units(), (i) => {
-      map.getSource('hover').setData(i == null ? EMPTY : { type: 'Feature', geometry: { type: 'Point', coordinates: coords[i] }, properties: {} });
+    shown = { p, coords, idx: null, chart: null };
+    const btn = h('<button class="sheet-mini"></button>');
+    btn.onclick = () => {
+      profileMini = !profileMini;
+      showMini();
+    };
+    sheet.querySelector('.sheet-close').after(btn);
+    showMini();
+  }
+  function showMini() {
+    const btn = sheet.querySelector('.sheet-mini');
+    sheet.classList.toggle('mini', profileMini);
+    btn.textContent = profileMini ? '▴' : '▾';
+    btn.setAttribute('aria-label', profileMini ? 'Show stats' : 'Minimize to profile');
+    sheet.scrollTop = 0;
+    const s = shown;
+    s.chart = drawProfile(sheet.querySelector('canvas.profile'), s.p, units(), (i) => {
+      s.idx = i;
+      map.getSource('hover').setData(i == null ? EMPTY : { type: 'Feature', geometry: { type: 'Point', coordinates: s.coords[i] }, properties: {} });
+      if (i != null) keepInView(s.coords[i]);
     });
+    if (s.idx != null) s.chart?.render(s.idx);
+    placeFabs();
+  }
+  // Pan just enough to keep the dot in the part of the map the sheet and top bar don't cover.
+  function keepInView(c) {
+    const pt = map.project(c);
+    const el = map.getContainer();
+    const top = shell.querySelector('.topbar').getBoundingClientRect().bottom + 16;
+    const bottom = el.clientHeight - sheet.offsetHeight - 16;
+    if (pt.x >= 16 && pt.x <= el.clientWidth - 16 && pt.y >= top && pt.y <= bottom) return;
+    map.easeTo({ center: c, offset: [0, (top - sheet.offsetHeight) / 2], duration: 250 });
   }
 
   function showLine(f) {
