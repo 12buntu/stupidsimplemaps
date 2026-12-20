@@ -586,8 +586,9 @@ function drawChart(g, x0, y0, w, hgt, prof, marks, units) {
 
 async function toPage(canvas, wIn, hIn) {
   const blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Page image failed (too large?)'))), 'image/jpeg', JPEG_Q));
+  const size = [canvas.width, canvas.height];
   canvas.width = canvas.height = 0; // Safari holds canvas memory until then, and caps the total
-  return { w: wIn * 72, h: hIn * 72, jpeg: new Uint8Array(await blob.arrayBuffer()), px: [canvas.width, canvas.height] };
+  return { w: wIn * 72, h: hIn * 72, jpeg: new Uint8Array(await blob.arrayBuffer()), px: size };
 }
 
 const fileSafe = (s) => s.replace(/[^\w .-]+/g, '').trim().replace(/\s+/g, '-') || 'trip';
