@@ -195,23 +195,91 @@ export function buildGraph(lines, opts = {}) {
   }
 
   for (let i = 0; i < nodes.length; i++) adj[i] ||= [];
-  return { nodes: nodes.map((n) => ({ c: n.c })), edges, adj, proj };
+  return withIndex({ nodes: nodes.map((n) => ({ c: n.c })), edges, adj, proj });
 }
 
 function emptyGraph() {
   return { nodes: [], edges: [], adj: [], proj: makeProjector(0) };
 }
 
+/**
+ * Adds what makes queries fast on a big network: `comp`, each node's connected component (so a
+ * route between unconnected pieces fails at once instead of searching everything reachable),
+ * and `egrid`, the edges by grid cell, for snapping without scanning every edge.
+ */
+function withIndex(g) {
+  const comp = new Int32Array(g.nodes.length).fill(-1);
+  for (let s = 0, c = 0; s < g.nodes.length; s++) {
+    if (comp[s] >= 0) continue;
+    const stack = [s];
+    comp[s] = c;
+    while (stack.length) {
+      const n = stack.pop();
+      for (const ei of g.adj[n]) {
+        const e = g.edges[ei];
+        const m = e.u === n ? e.v : e.u;
+        if (comp[m] < 0) (comp[m] = c), stack.push(m);
+      }
+    }
+    c++;
+  }
+  const xy = g.nodes.map((n) => g.proj.fwd(n.c));
+  const egrid = new Map();
+  const box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
+  g.edges.forEach((e, i) => {
+    const a = xy[e.u];
+    const b = xy[e.v];
+    const x0 = Math.floor(Math.min(a[0], b[0]) / CELL_M);
+    const x1 = Math.floor(Math.max(a[0], b[0]) / CELL_M);
+    const y0 = Math.floor(Math.min(a[1], b[1]) / CELL_M);
+    const y1 = Math.floor(Math.max(a[1], b[1]) / CELL_M);
+    box.x0 = Math.min(box.x0, x0), box.x1 = Math.max(box.x1, x1), box.y0 = Math.min(box.y0, y0), box.y1 = Math.max(box.y1, y1);
+    for (let cx = x0; cx <= x1; cx++)
+      for (let cy = y0; cy <= y1; cy++) {
+        const k = cx + ',' + cy;
+        if (!egrid.has(k)) egrid.set(k, []);
+        egrid.get(k).push(i);
+      }
+  });
+  return { ...g, comp, xy, egrid, ebox: box };
+}
+
+const SNAP_RINGS = 64; // grid rings searched before falling back to scanning every edge
+
 /** Nearest point on the network to [lon, lat]. Returns {edge, t, coord, dist} or null. */
 export function snapToGraph(g, lonLat) {
   if (!g.edges.length) return null;
   const p = g.proj.fwd(lonLat);
   let best = null;
-  for (let i = 0; i < g.edges.length; i++) {
+  const xy = g.xy || g.nodes.map((n) => g.proj.fwd(n.c));
+  const consider = (i) => {
     const e = g.edges[i];
-    const r = projectOnSegment(p, g.proj.fwd(g.nodes[e.u].c), g.proj.fwd(g.nodes[e.v].c));
-    if (!best || r.d2 < best.d2) best = { edge: i, t: r.t, d2: r.d2 };
+    const r = projectOnSegment(p, xy[e.u], xy[e.v]);
+    if (!best || r.d2 < best.d2 || (r.d2 === best.d2 && i < best.edge)) best = { edge: i, t: r.t, d2: r.d2 };
+  };
+  // Grid rings outwards from the point's cell. Edges in ring k+1 or further are at least k cells
+  // away, so stop once the best so far is closer than that.
+  let done = false;
+  if (g.egrid) {
+    const cx = Math.floor(p[0] / CELL_M);
+    const cy = Math.floor(p[1] / CELL_M);
+    const { x0, x1, y0, y1 } = g.ebox;
+    const maxR = Math.max(cx - x0, x1 - cx, cy - y0, y1 - cy);
+    const seen = new Set();
+    for (let r = 0; r <= Math.min(maxR, SNAP_RINGS); r++) {
+      for (let dx = -r; dx <= r; dx++)
+        for (let dy = -r; dy <= r; dy++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          for (const i of g.egrid.get(cx + dx + ',' + (cy + dy)) || [])
+            if (!seen.has(i)) seen.add(i), consider(i);
+        }
+      if (r === maxR || (best && Math.sqrt(best.d2) <= r * CELL_M)) {
+        done = !!best;
+        break;
+      }
+    }
   }
+  if (!done) for (let i = 0; i < g.edges.length; i++) consider(i);
   const e = g.edges[best.edge];
   const coord = lerpCoord(g.nodes[e.u].c, g.nodes[e.v].c, best.t);
   return { edge: best.edge, t: best.t, coord, dist: Math.sqrt(best.d2) };
@@ -235,6 +303,7 @@ export function route(g, A, B) {
 
   const eA = g.edges[A.edge];
   const eB = g.edges[B.edge];
+  if (g.comp && g.comp[eA.u] !== g.comp[eB.u]) return null; // not connected: no search needed
   const cu = g.nodes[eA.u].c;
   const cv = g.nodes[eA.v].c;
   const seed = (n, c) => {
