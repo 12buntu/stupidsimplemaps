@@ -120,6 +120,20 @@ async function renderList() {
 window.addEventListener('hashchange', render);
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW registration failed', e));
+  // A new version installs in the background and takes over at once, but this page keeps running
+  // the code it started with: offer a reload. Check for updates whenever the app comes back to
+  // the screen too (a Home Screen app is often resumed, not relaunched).
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || document.querySelector('.update-ready')) return;
+    const b = document.createElement('button');
+    b.className = 'update-ready';
+    b.textContent = 'App updated · tap to reload';
+    b.onclick = () => location.reload();
+    document.body.append(b);
+  });
+  navigator.serviceWorker.register('./sw.js').then((reg) => {
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && reg.update().catch(() => {}));
+  }).catch((e) => console.warn('SW registration failed', e));
 }
 loadConfig().then(render);
