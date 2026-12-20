@@ -165,7 +165,16 @@ const pdfString = (s) => `(${String(s).replace(/[^\x20-\x7e]/g, '?').replace(/[\
 /**
  * A PDF with one full-page JPEG per page. pages: [{w, h (points), jpeg: Uint8Array, px: [width, height]}].
  */
-export function makePdf(pages, { title = '', creator = 'Stupid Simple Maps' } = {}) {
+export function makePdf(pages, opts) {
+  const chunks = makePdfParts(pages, opts);
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let o = 0;
+  for (const c of chunks) out.set(c, o), (o += c.length);
+  return out;
+}
+
+/** The same PDF as a list of byte chunks, for `new Blob(chunks)` without one more full copy. */
+export function makePdfParts(pages, { title = '', creator = 'Stupid Simple Maps' } = {}) {
   const chunks = [];
   const offsets = [];
   let size = 0;
@@ -205,8 +214,5 @@ export function makePdf(pages, { title = '', creator = 'Stupid Simple Maps' } = 
   for (let n = 1; n < count; n++) table += `${String(offsets[n]).padStart(10, '0')} 00000 n \n`;
   put(table);
   put(`trailer\n<< /Size ${count} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
-  const out = new Uint8Array(size);
-  let o = 0;
-  for (const c of chunks) out.set(c, o), (o += c.length);
-  return out;
+  return chunks;
 }

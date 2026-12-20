@@ -271,6 +271,13 @@ export async function openPlanner(root) {
     $('.status').textContent = msg || '';
     $('.status').classList.toggle('hidden', !msg);
   };
+  // True while an opened file is being fitted to trails. Editing is locked meanwhile: the fit
+  // replaces the whole plan when it finishes, which would throw away edits made in between.
+  let opening = false;
+  const setOpening = (on) => {
+    opening = on;
+    shell.classList.toggle('busy', on);
+  };
 
   // ---- sources and map ---------------------------------------------------------------------
   const sampler = terrainSampler(settings.terrainUrl);
@@ -624,6 +631,7 @@ export async function openPlanner(root) {
 
   // ---- map input -----------------------------------------------------------------------------
   map.on('click', (e) => {
+    if (opening) return;
     const hit = hitTest(e.point);
     if (hit?.kind === 'wpt') {
       sel = { kind: 'wpt', id: hit.id };
@@ -663,7 +671,7 @@ export async function openPlanner(root) {
   });
 
   map.on('mousedown', (e) => {
-    if (e.originalEvent.button !== 0) return;
+    if (opening || e.originalEvent.button !== 0) return;
     const hit = hitTest(e.point);
     if (!hit || hit.kind === 'leg') return;
     e.preventDefault(); // no map panning: this drag moves the point
@@ -672,7 +680,7 @@ export async function openPlanner(root) {
   // Touch: a finger that starts on a point drags it; anywhere else it pans the map as usual.
   map.on('touchstart', (e) => {
     lastTouch = Date.now();
-    if (e.points.length !== 1) return;
+    if (opening || e.points.length !== 1) return;
     const hit = hitTest(e.point);
     if (!hit || hit.kind === 'leg') return;
     e.preventDefault();
@@ -723,6 +731,7 @@ export async function openPlanner(root) {
   map.on('mouseup', endDrag);
   window.addEventListener('mouseup', endDrag);
   map.on('contextmenu', (e) => {
+    if (opening) return;
     const hit = hitTest(e.point);
     if (!hit || hit.kind === 'leg') return;
     e.preventDefault();
@@ -733,7 +742,7 @@ export async function openPlanner(root) {
 
   const typing = (el) => el && (el.tagName === 'INPUT' && !['radio', 'checkbox', 'range', 'color'].includes(el.type) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
   const onKey = (ev) => {
-    if (typing(document.activeElement)) return;
+    if (opening || typing(document.activeElement)) return;
     const mod = ev.ctrlKey || ev.metaKey;
     const k = ev.key.toLowerCase();
     if (mod && k === 'z') {
@@ -953,7 +962,6 @@ export async function openPlanner(root) {
     $('.open-error').textContent = msg || '';
     $('.open-error').classList.toggle('hidden', !msg);
   };
-  let opening = false;
   async function openGeoJSON(fc) {
     if (opening) return;
     const { plan: next, raw } = P.importGeoJSON(fc);
@@ -962,7 +970,7 @@ export async function openPlanner(root) {
     const b = bboxOf({ type: 'MultiPoint', coordinates: [...next.lines.flatMap((l) => l.pts.map((p) => p.c)), ...next.points.map((p) => p.c)] });
     if (b) map.fitBounds(b, { padding: 40, maxZoom: 15 });
     if (raw.size && prefs.importMode !== 'exact' && trails) {
-      opening = true;
+      setOpening(true);
       try {
         let k = 0;
         for (const l of next.lines) {
@@ -971,7 +979,7 @@ export async function openPlanner(root) {
           l.pts = await fitToTrails(raw.get(l.id));
         }
       } finally {
-        opening = false;
+        setOpening(false);
         status('');
       }
     }
@@ -1042,7 +1050,15 @@ export async function openPlanner(root) {
     return pts.length ? bboxOf({ type: 'MultiPoint', coordinates: pts }) : null;
   }
 
-  renderAll();
+  try {
+    renderAll();
+  } catch (e) {
+    // A saved draft this version can't draw must not stop the page from loading on every visit.
+    console.error('Dropping a saved draft that failed to load', e);
+    localStorage.removeItem(DRAFT_KEY);
+    plan = P.emptyPlan();
+    renderAll();
+  }
   return () => {
     window.removeEventListener('keydown', onKey);
     window.removeEventListener('mouseup', endDrag);
@@ -1064,6 +1080,5 @@ function readJSON(key) {
 }
 
 function draftOrEmpty() {
-  const d = readJSON(DRAFT_KEY);
-  return Array.isArray(d.lines) && Array.isArray(d.points) ? { ...P.emptyPlan(), ...d } : P.emptyPlan();
+  return P.sanitizePlan(readJSON(DRAFT_KEY)) || P.emptyPlan();
 }

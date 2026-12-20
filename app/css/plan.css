@@ -70,3 +70,5 @@
 .plan-side .field .muted { display: block; margin-top: 4px; font-size: 13px; }
 .plan-list textarea.desc { margin: 2px 0 0; padding: 3px 6px; font-size: 13px; border-bottom-width: 1px; background: transparent; min-height: 26px; }
 .plan-list textarea.desc:placeholder-shown { color: var(--muted); }
+/* Fitting an opened file to trails: the panel is locked until the new plan replaces the old. */
+.planner.busy .plan-side > :not(.status):not(header) { pointer-events: none; opacity: .5; }
