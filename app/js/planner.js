@@ -1,7 +1,8 @@
 // Trip planner (desktop, online): draw lines that follow the trail network, add waypoints,
 // see the elevation profile and times, then hand the trip to the phone app as a share link
-// or a GeoJSON file. Tiles stream from the same hosted sources the app saves trips from;
-// nothing is stored except the draft (localStorage).
+// or a GeoJSON file. Tiles stream from the same hosted sources the app saves trips from.
+// Storage: the GeoJSON file (Ctrl+S) is the stable copy; the draft and preferences in this
+// browser are a cache that can be lost. See plan-store.js, which does all of the storing.
 
 import { PMTiles } from 'pmtiles';
 import mlcontour from 'maplibre-contour';
@@ -25,11 +26,10 @@ import * as P from './plan-core.js';
 import { h, esc } from './ui.js';
 import { openPrintDialog } from './plan-print.js';
 import { parseQuery, geocode, recoverPlus, GEOCODER_ATTRIBUTION } from './plan-search.js';
+import { cache, PlanFile, deviceTrips, canWriteFiles, fileNameFor } from './plan-store.js';
 
 const PROTOMAPS_ATTRIBUTION =
   '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
-const DRAFT_KEY = 'ssm:plan:draft';
-const PREFS_KEY = 'ssm:plan:prefs';
 const SNAP_PX = 14; // a click this close to a drawn trail lands on it
 const DEM_ZOOM = 12; // ~30 m, the app's default terrain detail
 const MAX_TRAIL_TILES = 400; // legs longer than ~25 km are drawn straight
@@ -131,11 +131,17 @@ class TrailSource {
 export async function openPlanner(root) {
   await loadConfig();
   const settings = appSettings();
-  const prefs = { ...personalDefaults(), margin: 1.5, basemapZoom: 14, terrainZoom: 12, trails: true, ...readJSON(PREFS_KEY) };
+  const prefs = { ...personalDefaults(), margin: 1.5, basemapZoom: 14, terrainZoom: 12, trails: true, ...cache.loadPrefs() };
   prefs.follow ??= prefs.snap === false ? 'off' : 'trails';
-  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  const savePrefs = () => cache.savePrefs(prefs); // CACHE: preferences, cheap to lose
 
-  let plan = draftOrEmpty();
+  // CACHE: the draft is autosaved to this browser after every edit, so a reload or a closed tab
+  // keeps it. FILE: Ctrl+S writes the GeoJSON file, the copy that lasts.
+  const d = cache.loadDraft();
+  let plan = d ? { ...P.emptyPlan(), ...d } : P.emptyPlan();
+  const file = new PlanFile();
+  await file.restore();
+  let cacheOk = true;
   const history = new P.History();
   let mode = 'route';
   let sel = null; // {kind:'pt', i} on the active line | {kind:'wpt', id}
@@ -145,7 +151,8 @@ export async function openPlanner(root) {
     <div class="planner">
       <div id="planmap"></div>
       <aside class="plan-side">
-        <header><a class="btn small" href="${esc(APP_URL)}">‹ App</a><h2>Trip planner</h2></header>
+        <header><a class="btn small back" href="${esc(APP_URL)}">‹ Main menu</a><h2>Trip planner</h2></header>
+        <p class="save-state small side-save"></p>
         <p class="status hint hidden"></p>
         <label>Trip name <input name="tripName" type="text" maxlength="60" placeholder="Trip"></label>
         <div class="tools">
@@ -183,50 +190,64 @@ export async function openPlanner(root) {
           <p class="muted small wpts-empty">Switch to <b>Waypoints</b> and click the map to add one.</p>
         </section>
 
-        <section class="export">
-          <h3>Send to the app</h3>
-          <div class="grid2">
-            <label>Margin <output data-o="margin"></output>
-              <input name="margin" type="range" min="0" max="10" step="0.5"></label>
-            <label>Basemap detail
-              <select name="basemapZoom"><option value="12">Low (z12)</option><option value="13">Medium (z13)</option><option value="14">High (z14)</option><option value="15">Full (z15)</option></select></label>
-            <label>Terrain detail
-              <select name="terrainZoom"><option value="10">Low (~120 m)</option><option value="11">Medium (~60 m)</option><option value="12">High (~30 m)</option><option value="13">Very high (~15 m)</option></select></label>
-            <label class="check"><input name="trails" type="checkbox"> Trails for routing</label>
-          </div>
-          <div class="row">
-            <button class="btn primary" data-x="link">Make share link</button>
-            <button class="btn" data-x="geojson">Download GeoJSON</button>
-          </div>
-          <div class="link-out hidden">
-            <input name="link" type="text" readonly>
-            <p class="muted small link-info"></p>
-            <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open">Save on this device ›</a></div>
-          </div>
-          <p class="muted small">Send the link to your phone (a message, email, AirDrop or Quick Share) and open it. The browser shows the trip: save it there or, on iPhone, tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
-        </section>
-
-        <section>
-          <h3>Print</h3>
-          <button class="btn" data-x="print">PDF map…</button>
-          <p class="muted small">Map pages at a true scale with a scale bar, and optionally elevation profiles with your waypoints.</p>
-        </section>
-
-        <section>
-          <h3>Open</h3>
-          <div class="field small"><span>Lines from CalTopo and other apps</span>
-            <div class="seg" role="radiogroup" aria-label="Import lines">
-              <label><input type="radio" name="importMode" value="fit"><span>Fit to trails</span></label>
-              <label><input type="radio" name="importMode" value="exact"><span>Exact shape</span></label>
+        <section class="slot" data-slot="export">
+          <div class="box box-export">
+            <h3>Save</h3>
+            <div class="row">
+              <button class="btn primary" data-x="save" title="Ctrl+S">Save GeoJSON</button>
+              <button class="btn" data-x="saveas" title="Ctrl+Shift+S">Save as…</button>
             </div>
-            <span class="muted">Fit to trails: a few points, legs follow the trails wherever your line does. Exact shape: off-trail points every few metres.</span>
+            <p class="muted small save-where"></p>
+
+            <h3>Send to the app</h3>
+            <div class="grid2">
+              <label>Margin <output data-o="margin"></output>
+                <input name="margin" type="range" min="0" max="10" step="0.5"></label>
+              <label>Basemap detail
+                <select name="basemapZoom"><option value="12">Low (z12)</option><option value="13">Medium (z13)</option><option value="14">High (z14)</option><option value="15">Full (z15)</option></select></label>
+              <label>Terrain detail
+                <select name="terrainZoom"><option value="10">Low (~120 m)</option><option value="11">Medium (~60 m)</option><option value="12">High (~30 m)</option><option value="13">Very high (~15 m)</option></select></label>
+              <label class="check"><input name="trails" type="checkbox"> Trails for routing</label>
+            </div>
+            <div class="row">
+              <button class="btn" data-x="link">Make share link</button>
+              <button class="btn hidden" data-x="update-trip"></button>
+            </div>
+            <p class="muted small update-info hidden"></p>
+            <div class="link-out hidden">
+              <input name="link" type="text" readonly>
+              <p class="muted small link-info"></p>
+              <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open">Save on this device ›</a></div>
+            </div>
+            <p class="muted small">Send the link to your phone (a message, email, AirDrop or Quick Share) and open it. The browser shows the trip: save it there or, on iPhone, tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
+
+            <h3>Print</h3>
+            <button class="btn" data-x="print">PDF map…</button>
+            <p class="muted small">Map pages at a true scale with a scale bar, and optionally elevation profiles with your waypoints.</p>
           </div>
-          <div class="row">
-            <label class="btn small file">Open file…<input type="file" accept="${TRIP_FILE_ACCEPT}" hidden></label>
-            <button class="btn small" data-x="clear">Start over</button>
+        </section>
+
+        <section class="slot" data-slot="import">
+          <div class="box box-import">
+            <h3>Import</h3>
+            <div class="row">
+              <button class="btn small" data-x="openfile" title="Ctrl+O">Open file…</button>
+              <input class="file-in" type="file" accept="${TRIP_FILE_ACCEPT}" hidden>
+              <button class="btn small" data-x="clear">Start over</button>
+            </div>
+            <div class="field small"><span>Lines from CalTopo and other apps</span>
+              <div class="seg" role="radiogroup" aria-label="Import lines">
+                <label><input type="radio" name="importMode" value="fit"><span>Fit to trails</span></label>
+                <label><input type="radio" name="importMode" value="exact"><span>Exact shape</span></label>
+              </div>
+              <span class="muted">Fit to trails: a few points, legs follow the trails wherever your line does. Exact shape: off-trail points every few metres.</span>
+            </div>
+            <form class="paste"><input name="paste" type="text" placeholder="…or paste a trip link and press Enter" autocomplete="off"></form>
+            <p class="error hidden open-error"></p>
+            <h3>Trips on this device</h3>
+            <ul class="plan-list device-trips"></ul>
+            <p class="muted small device-note"></p>
           </div>
-          <form class="paste"><input name="paste" type="text" placeholder="…or paste a trip link and press Enter" autocomplete="off"></form>
-          <p class="error hidden open-error"></p>
         </section>
 
         <details class="advanced">
@@ -247,7 +268,8 @@ export async function openPlanner(root) {
             <li>Right-click a point, or select it and press <b>Delete</b> (or the Delete button on the map), to remove it.</li>
             <li><b>Ctrl+Z</b> undo, <b>Ctrl+Shift+Z</b> redo, <b>W</b> waypoints, <b>R</b> route points, <b>Esc</b> deselect.</li>
             <li>The search box on the map finds a place by name (needs a connection), coordinates (decimal, degrees-minutes-seconds, UTM, MGRS, plus codes) or a Google Maps, OpenStreetMap, Apple Maps, CalTopo or Bing link. Plain number pairs are read latitude first; the other order is listed too.</li>
-            <li>Your draft is kept in this browser until you start over.</li>
+            <li><b>Ctrl+S</b> (<b>Cmd+S</b> on a Mac) saves the GeoJSON file, <b>Ctrl+Shift+S</b> saves it somewhere new, <b>Ctrl+O</b> opens a file.</li>
+            <li>The GeoJSON file is your lasting copy. Your draft is also kept in this browser after every change, but browsers can clear that (clearing site data, private windows, low space, or Safari after a week away), so save a file for anything you want to keep.</li>
           </ul>
         </details>
       </aside>
@@ -329,6 +351,46 @@ export async function openPlanner(root) {
   const placeTools = () => (narrow.matches ? mapTools.append($('.tools')) : form.tripName.closest('label').after($('.tools')));
   placeTools();
   narrow.addEventListener('change', placeTools);
+
+  // Desktop: a bar above the search box with the way back and the Import / Export menus. The menus
+  // hold the same panels the side panel shows on narrow screens (one element each, moved).
+  const bar = h(`
+    <div class="plan-bar">
+      <a class="btn small back" href="${esc(APP_URL)}">‹ Main menu</a>
+      <div class="menu" data-menu="import"><button class="btn small" aria-haspopup="true" aria-expanded="false">Import ▾</button><div class="menu-panel hidden"></div></div>
+      <div class="menu" data-menu="export"><button class="btn small" aria-haspopup="true" aria-expanded="false">Export ▾</button><div class="menu-panel hidden"></div></div>
+      <span class="save-state small"></span>
+    </div>`);
+  $('#planmap').append(bar);
+  const menus = [...bar.querySelectorAll('.menu')];
+  function closeMenus(except = null) {
+    for (const m of menus) if (m !== except) {
+      m.querySelector('.menu-panel').classList.add('hidden');
+      m.querySelector('button').setAttribute('aria-expanded', 'false');
+    }
+  }
+  function toggleMenu(m, open) {
+    closeMenus(m);
+    const panel = m.querySelector('.menu-panel');
+    open ??= panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !open);
+    m.querySelector('button').setAttribute('aria-expanded', String(open));
+    if (open && m.dataset.menu === 'import') refreshDeviceTrips();
+  }
+  for (const m of menus) m.querySelector('button').onclick = () => toggleMenu(m);
+  document.addEventListener('mousedown', (ev) => {
+    if (!ev.target.closest('.plan-bar .menu') && !ev.target.closest('.maplibregl-popup')) closeMenus();
+  });
+  const placeMenus = () => {
+    for (const k of ['import', 'export']) {
+      const box = shell.querySelector(`.box-${k}`);
+      if (narrow.matches) shell.querySelector(`.slot[data-slot=${k}]`).append(box);
+      else bar.querySelector(`.menu[data-menu=${k}] .menu-panel`).append(box);
+    }
+    closeMenus();
+  };
+  placeMenus();
+  narrow.addEventListener('change', placeMenus);
   const selBar = h('<div class="sel-bar hidden"><span></span><button class="btn small danger" data-x="del-sel">Delete</button><button class="btn small" data-x="desel">Done</button></div>');
   $('#planmap').append(selBar);
   const onZoom = () => zoomHint.classList.toggle('hidden', map.getZoom() >= 12 || plan.lines.some((l) => l.pts.length));
@@ -530,9 +592,40 @@ export async function openPlanner(root) {
   }
 
   // ---- changes -------------------------------------------------------------------------------
+  /** After every edit: CACHE the draft in this browser, and note that the FILE is now behind. */
   function save() {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(plan));
+    cacheOk = cache.saveDraft(plan);
+    file.touch();
     $('.link-out').classList.add('hidden'); // a link made earlier no longer matches
+    renderSaveState();
+  }
+  const hasContent = () => plan.lines.some((l) => l.pts.length) || plan.points.length > 0;
+  const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  /** Which storage holds the plan right now, in the bar (desktop) and the side panel (narrow). */
+  function renderSaveState() {
+    let txt = '';
+    let warn = false;
+    if (!cacheOk) {
+      txt = 'This browser refused to cache the draft. Save a GeoJSON file now.';
+      warn = true;
+    } else if (file.dirty && hasContent()) {
+      txt = file.name ? `Unsaved changes to ${file.name} · kept only in this browser’s cache` : 'Not saved to a file · kept only in this browser’s cache';
+      warn = true;
+    } else if (file.name && file.state.savedAt) {
+      txt = `${canWriteFiles ? 'Saved to' : 'Downloaded'} ${file.name} · ${timeOf(file.state.savedAt)}`;
+    } else if (file.name) txt = `Opened ${file.name}`;
+    for (const el of shell.querySelectorAll('.save-state')) {
+      el.textContent = txt;
+      el.classList.toggle('warn', warn);
+      el.title = warn ? 'The browser cache can be cleared without warning. Ctrl+S saves the GeoJSON file, your lasting copy.' : '';
+    }
+    const where = $('.save-where');
+    if (where) where.textContent = canWriteFiles
+      ? `Writes a GeoJSON file on your computer: the lasting copy, which opens here, in the app and in CalTopo. The first save asks where; after that Ctrl+S (Cmd+S) overwrites ${file.name ? file.name : 'that file'}. Your draft is also cached in this browser after every change, but that cache can be cleared.`
+      : 'Downloads a GeoJSON file: the lasting copy, which opens here, in the app and in CalTopo. This browser can’t overwrite a file, so each save downloads a new copy. Your draft is also cached in this browser after every change, but that cache can be cleared.';
+    const up = $('[data-x=update-trip]');
+    up.classList.toggle('hidden', !plan.deviceTrip);
+    if (plan.deviceTrip) up.textContent = `Update “${plan.deviceTripName || 'trip'}” on this device`;
   }
   /** Every edit goes through here: undo snapshot, change, save, redraw. */
   function commit(fn) {
@@ -736,9 +829,20 @@ export async function openPlanner(root) {
 
   const typing = (el) => el && (el.tagName === 'INPUT' && !['radio', 'checkbox', 'range', 'color'].includes(el.type) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
   const onKey = (ev) => {
-    if (typing(document.activeElement)) return;
     const mod = ev.ctrlKey || ev.metaKey;
     const k = ev.key.toLowerCase();
+    // Ctrl+S / Cmd+S saves the GeoJSON file (also while typing); the browser's "Save page" never opens.
+    if (mod && !ev.altKey && k === 's') {
+      ev.preventDefault();
+      if (!ev.repeat) saveFile({ as: ev.shiftKey });
+      return;
+    }
+    if (mod && !ev.altKey && !ev.shiftKey && k === 'o') {
+      ev.preventDefault();
+      openFile();
+      return;
+    }
+    if (typing(document.activeElement)) return;
     if (mod && k === 'z') {
       ev.preventDefault();
       ev.shiftKey ? redo() : undo();
@@ -749,6 +853,7 @@ export async function openPlanner(root) {
       ev.preventDefault();
       deleteSel();
     } else if (ev.key === 'Escape') {
+      closeMenus();
       sel = null;
       renderLists();
       renderMap();
@@ -1116,18 +1221,57 @@ export async function openPlanner(root) {
     }
     setTimeout(() => (btn.textContent = 'Copy link'), 2000);
   };
-  $('[data-x=geojson]').onclick = async () => {
+  /** The plan as a full GeoJSON file: lines with elevations, waypoints, area/detail and control points. */
+  async function planFile() {
+    const { meta, features } = await exportable();
+    const fc = tripToGeoJSON(meta, features);
+    fc.ssm.plan = P.planMember(plan);
+    return { meta, features, fc };
+  }
+  let saving = false;
+  /** FILE: write the GeoJSON (Ctrl+S). `as`: ask where, even when a file is already chosen. */
+  async function saveFile({ as = false } = {}) {
+    if (saving) return;
+    closeMenus();
+    if (!hasContent()) return status('Nothing to save yet: add a line or a waypoint first.');
+    saving = true;
+    status('Saving…');
     try {
-      const { meta, features } = await exportable();
-      const fc = tripToGeoJSON(meta, features);
-      fc.ssm.plan = P.planMember(plan);
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(fc)], { type: 'application/geo+json' }));
-      a.download = `${meta.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'trip'}.geojson`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      const { meta, fc } = await planFile();
+      const r = await file.save(JSON.stringify(fc), file.name && !as ? file.name : fileNameFor(meta.name), { as });
+      status('');
+      if (r) renderSaveState();
     } catch (e) {
-      exportError(e);
+      status(`Couldn’t save the file: ${e.message}`);
+    } finally {
+      saving = false;
+    }
+  }
+  $('[data-x=save]').onclick = () => saveFile();
+  $('[data-x=saveas]').onclick = () => saveFile({ as: true });
+
+  /** DEVICE (browser storage): replace a saved trip's lines and waypoints, keeping its map. */
+  $('[data-x=update-trip]').onclick = async () => {
+    const info = $('.update-info');
+    const say = (msg) => {
+      info.textContent = msg;
+      info.classList.remove('hidden');
+    };
+    try {
+      const { features } = await exportable();
+      const { data } = await deviceTrips.read(plan.deviceTrip);
+      // The planner has no areas: keep the trip's own.
+      const areas = (data.features?.features || []).filter((f) => f.properties?.kind === 'area');
+      const fc = { type: 'FeatureCollection', features: [...features, ...areas] };
+      const name = plan.name.trim() || plan.deviceTripName;
+      if (!(await deviceTrips.update(plan.deviceTrip, fc, P.planMember(plan), name)))
+        return say('This plan reaches outside the map area saved with that trip. Use Make share link › Save on this device to save it as a new trip with a fresh download.');
+      plan.deviceTripName = name;
+      cache.saveDraft(plan);
+      renderSaveState();
+      say(`Updated in this browser’s trip storage (the app’s main menu) at ${timeOf(new Date().toISOString())}. That is browser storage too: keep the GeoJSON file as well.`);
+    } catch (e) {
+      say(`Couldn’t update the trip: ${e.message}`);
     }
   };
 
@@ -1137,7 +1281,12 @@ export async function openPlanner(root) {
     $('.open-error').classList.toggle('hidden', !msg);
   };
   let opening = false;
-  async function openGeoJSON(fc) {
+  /**
+   * Replace the plan with one read from GeoJSON. `from`: {handle, name} for a file (it becomes the
+   * save target when the browser gave a handle), {trip: meta} for a trip on this device, or nothing
+   * (a pasted link). The old plan stays one undo away.
+   */
+  async function openGeoJSON(fc, from = {}) {
     if (opening) return;
     const { plan: next, raw } = P.importGeoJSON(fc);
     if (!next.lines.length && !next.points.length) throw new Error('No lines or points found.');
@@ -1159,7 +1308,17 @@ export async function openPlanner(root) {
       }
     }
     sel = null;
-    commit(() => (plan = next));
+    commit(() => {
+      plan = next;
+      if (from.trip) {
+        plan.deviceTrip = from.trip.id;
+        plan.deviceTripName = from.trip.name;
+      }
+    });
+    if (from.name) file.attach(from.handle, from.name);
+    else file.detach(true);
+    cache.saveDraft(plan);
+    renderSaveState();
   }
   /** Control points that follow trails where the line does, a chunk of up to ~8 km at a time. */
   async function fitToTrails(coords) {
@@ -1182,16 +1341,62 @@ export async function openPlanner(root) {
     }
     return out;
   }
-  shell.querySelector('.file input').onchange = async (ev) => {
-    const file = ev.target.files[0];
-    ev.target.value = '';
-    if (!file) return;
+  async function openTripFile(f, handle = null) {
+    closeMenus();
     try {
-      await openGeoJSON(await readTripFile(file));
+      // Only a GeoJSON can be saved back to the same file; GPX/KML open as a new, unsaved plan.
+      const writable = /\.(geo)?json$/i.test(f.name);
+      await openGeoJSON(await readTripFile(f), writable ? { handle, name: f.name } : {});
     } catch (e) {
-      openError(`Couldn't open ${file.name}: ${e.message}`);
+      openError(`Couldn't open ${f.name}: ${e.message}`);
+      if (narrow.matches) return;
+      toggleMenu(bar.querySelector('.menu[data-menu=import]'), true);
     }
+  }
+  const fileIn = $('.file-in');
+  fileIn.onchange = (ev) => {
+    const f = ev.target.files[0];
+    ev.target.value = '';
+    if (f) openTripFile(f);
   };
+  async function openFile() {
+    const r = await PlanFile.pick(fileIn);
+    if (r) openTripFile(r.file, r.handle);
+  }
+  $('[data-x=openfile]').onclick = openFile;
+
+  // Trips the app saved on this device (browser storage), to edit here.
+  async function refreshDeviceTrips() {
+    const trips = await deviceTrips.list();
+    $('.device-trips').innerHTML = trips.map((t) => `
+      <li data-id="${esc(t.id)}">
+        <div class="grow"><b>${esc(t.name)}</b><span class="meta muted small">${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints</span></div>
+        <button class="btn small" data-x="edit-trip">Edit</button>
+      </li>`).join('');
+    $('.device-note').textContent = trips.length
+      ? 'Saved by the app in this browser’s storage. Edit opens a copy here; Export › Update puts your changes back, keeping the downloaded map.'
+      : 'No trips saved in this browser yet. Trips saved in the app show up here (on iPhone, only those saved in Safari, not the Home Screen app).';
+  }
+  async function editDeviceTrip(id) {
+    try {
+      const { meta, data } = await deviceTrips.read(id);
+      const feats = (data.features?.features || []).filter((f) => f.properties?.kind !== 'area');
+      // Trip features use the app's own property names; give the importer CalTopo-style ones.
+      const fc = {
+        type: 'FeatureCollection', name: meta.name, ssm: data.plan ? { plan: data.plan } : undefined,
+        features: feats.map((f) => ({ type: 'Feature', geometry: f.geometry, properties: { title: f.properties.name, description: f.properties.description, stroke: f.properties.color } })),
+      };
+      await openGeoJSON(fc, { trip: meta });
+      closeMenus();
+    } catch (e) {
+      openError(`Couldn't open that trip: ${e.message}`);
+    }
+  }
+  $('.device-trips').addEventListener('click', (ev) => {
+    const li = ev.target.closest('li');
+    if (li && ev.target.closest('[data-x=edit-trip]')) editDeviceTrip(li.dataset.id);
+  });
+  refreshDeviceTrips();
   $('form.paste').onsubmit = async (ev) => {
     ev.preventDefault();
     const payload = findPayload($('[name=paste]').value);
@@ -1218,7 +1423,24 @@ export async function openPlanner(root) {
     }
     sel = null;
     commit(() => (plan = P.emptyPlan()));
+    file.detach(false);
+    renderSaveState();
   };
+
+  // Back to the main menu. Nothing is lost (the draft stays cached), but warn once when the
+  // changes aren't in a file yet, since the cache is the part that can vanish.
+  for (const back of shell.querySelectorAll('.back')) back.addEventListener('click', (ev) => {
+    if (!file.dirty || !hasContent() || back.dataset.confirm) return;
+    ev.preventDefault();
+    back.dataset.confirm = '1';
+    back.textContent = 'Not saved to a file · click again to leave';
+    back.classList.add('danger');
+    setTimeout(() => {
+      delete back.dataset.confirm;
+      back.classList.remove('danger');
+      back.textContent = '‹ Main menu';
+    }, 4000);
+  });
 
   function planBbox() {
     const pts = [...plan.lines.flatMap((l) => l.pts.map((p) => p.c)), ...plan.points.map((p) => p.c)];
@@ -1226,6 +1448,13 @@ export async function openPlanner(root) {
   }
 
   renderAll();
+  renderSaveState();
+  // The app's main menu links here with #trip=<id> to edit one of its trips.
+  const editId = /^#trip=(.+)$/.exec(location.hash)?.[1];
+  if (editId) {
+    window.history.replaceState(null, '', location.pathname + location.search);
+    editDeviceTrip(decodeURIComponent(editId));
+  }
   return () => {
     window.removeEventListener('keydown', onKey);
     window.removeEventListener('mouseup', endDrag);
@@ -1236,17 +1465,4 @@ export async function openPlanner(root) {
 /** Follow setting -> a point's snap value: false (straight), true (trails), 'r' (trails + roads). */
 function followValue(f) {
   return f === 'off' ? false : f === 'roads' ? 'r' : true;
-}
-
-function readJSON(key) {
-  try {
-    return JSON.parse(localStorage.getItem(key) || '{}') || {};
-  } catch {
-    return {};
-  }
-}
-
-function draftOrEmpty() {
-  const d = readJSON(DRAFT_KEY);
-  return Array.isArray(d.lines) && Array.isArray(d.points) ? { ...P.emptyPlan(), ...d } : P.emptyPlan();
 }

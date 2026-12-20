@@ -114,6 +114,7 @@ progress::-moz-progress-bar { background: var(--ember); }
 .trips a { flex: 1; text-decoration: none; color: inherit; display: flex; flex-direction: column; }
 .trips a span { color: var(--muted); font-size: 13px; }
 .trips a.disabled { pointer-events: none; color: var(--muted); }
+.trips a.btn { flex: none; flex-direction: row; color: var(--fg); }
 .trips a.disabled span { color: var(--danger); }
 
 /* Trip map: hard corners */

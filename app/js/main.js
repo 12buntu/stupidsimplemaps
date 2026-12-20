@@ -53,6 +53,7 @@ async function renderList() {
               <b>${esc(t.name)}</b>
               <span>${t.broken ? 'Did not finish saving' : `${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}`}</span>
             </a>
+            ${t.broken ? '' : `<a class="btn small" href="plan/#trip=${encodeURIComponent(t.id)}" aria-label="Edit in the trip planner">Edit</a>`}
             <button class="btn small" data-x="del" aria-label="Delete">Delete</button>
           </li>`).join('')}
       </ul>
