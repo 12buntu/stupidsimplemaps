@@ -34,7 +34,7 @@
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   /* iOS 26+ blurs the map behind the status bar and ~50pt below it in Home Screen apps; keep map buttons under that. */
-  --blur-clear: calc(var(--safe-top) + 64px);
+  --blur-clear: calc(var(--safe-top) + 50px);
   color-scheme: light;
   accent-color: var(--ember);
 }
@@ -114,9 +114,10 @@ progress::-moz-progress-bar { background: var(--ember); }
 
 /* Trip map: hard corners */
 .trip { position: fixed; inset: 0; --r: 0px; }
-#map { position: absolute; inset: 0; bottom: calc(-1 * var(--ios-gap, 0px)); background: var(--dots); }
-/* The map reaches into the iOS short-page band (see main.js); keep its bottom controls where they were. */
-.trip .maplibregl-ctrl-bottom-left, .trip .maplibregl-ctrl-bottom-right { bottom: var(--ios-gap, 0px); }
+#map { position: absolute; inset: 0; background: var(--dots); }
+/* iOS 26/27 Home Screen apps can get a page shorter than the screen (WebKit bugs 313800, 336512); nothing but the
+   page background paints in the band below it, so on the map screen make that background the map's dots. */
+html.on-map, html.on-map body { background: var(--dots); }
 .topbar { position: absolute; top: var(--blur-clear); left: 8px; right: 8px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .topbar > * { pointer-events: auto; }
 .topbar .title { flex: 1; text-align: center; font-weight: 600; background: var(--card); border: 1px solid var(--line);

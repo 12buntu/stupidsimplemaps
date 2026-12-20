@@ -4,17 +4,6 @@ import { h, esc, formatBytes } from './ui.js';
 import { loadConfig } from './sources.js';
 
 const root = document.getElementById('app');
-
-// iOS 26/27 Home Screen apps sometimes get a page shorter than the screen (WebKit bugs 313800, 336512),
-// leaving a blank band at the bottom. Measure the shortfall so the map can be stretched over it.
-function measureIosGap() {
-  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-  const portrait = screen.height > screen.width && innerHeight > innerWidth;
-  const gap = standalone && portrait ? Math.max(0, screen.height - innerHeight) : 0;
-  document.documentElement.style.setProperty('--ios-gap', `${Math.min(gap, 120)}px`);
-}
-measureIosGap();
-addEventListener('resize', measureIosGap);
 let cleanup = null;
 
 async function render() {

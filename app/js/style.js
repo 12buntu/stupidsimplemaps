@@ -122,9 +122,17 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
     style.layers.splice(firstLabel < 0 ? style.layers.length : firstLabel, 0, ...lines);
     style.layers.push(...labels);
   }
+  if (bounds && !basemap && overlay.length) {
+    // Terrain-only trips: saved terrain tiles reach past the box, and their semi-transparent hillshade over the
+    // dots looked like a faded veil. Cover everything outside the box with plain dots, under trip lines and labels.
+    style.sources['outside-saved'] = { type: 'geojson', data: outsidePolygon(bounds) };
+    const at = style.layers.indexOf(overlay[overlay.length - 1]) + 1;
+    style.layers.splice(at, 0, { id: 'outside-saved', type: 'fill', source: 'outside-saved', paint: { 'fill-pattern': DOTS_IMAGE } });
+  }
   if (bounds) {
     const firstLabel = style.layers.findIndex((l) => l.type === 'symbol');
-    style.layers.splice(firstLabel < 0 ? style.layers.length : firstLabel, 0, {
+    const aboveMask = style.layers.findIndex((l) => l.id === 'outside-saved') + 1; // 0 when there is no mask
+    style.layers.splice(Math.max(aboveMask, firstLabel < 0 ? style.layers.length : firstLabel), 0, {
       id: 'saved-area-edge', type: 'line', source: 'saved-area',
       paint: { 'line-color': C.bark, 'line-width': 1.5, 'line-dasharray': [3, 2] },
     });
@@ -136,6 +144,13 @@ export async function buildStyle({ basemap, dem, contours, units, bounds, trails
 
 const TRAIL_BROWN = C.bark;
 const CASING = 'rgba(230, 220, 195, 0.8)'; // parchment
+
+// The whole world with the saved box cut out (hole wound opposite to the outer ring).
+function outsidePolygon([w, s, e, n]) {
+  const outer = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+  const hole = [[w, s], [w, n], [e, n], [e, s], [w, s]];
+  return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [outer, hole] } };
+}
 
 function bboxPolygon([w, s, e, n]) {
   return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] } };
