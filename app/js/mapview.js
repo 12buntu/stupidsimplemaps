@@ -28,6 +28,7 @@ export async function openTrip(root, id) {
   document.title = meta.name;
 
   root.innerHTML = '';
+  document.documentElement.classList.add('on-map');
   const shell = h(`
     <div class="trip">
       <div id="map"></div>
@@ -709,6 +710,7 @@ export async function openTrip(root, id) {
   }
 
   return () => {
+    document.documentElement.classList.remove('on-map');
     stopGps();
     timer.dispose();
     document.removeEventListener('visibilitychange', onVisibility);

@@ -28,6 +28,9 @@ export function addDotsImage(map) {
   map.addImage(DOTS_IMAGE, ctx.getImageData(0, 0, s, s), { pixelRatio: 2 });
 }
 export function useDots(map) {
+  // MapLibre 6 fires styleimagemissing only after a tile has given up on the image, so fill-pattern tiles
+  // came out blank; the resolver adds it before the tile is built.
+  map.setMissingStyleImageResolver?.((id) => { if (id === DOTS_IMAGE) addDotsImage(map); });
   map.on('styleimagemissing', (e) => {
     if (e.id === DOTS_IMAGE) addDotsImage(map);
   });
