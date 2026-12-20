@@ -1,7 +1,7 @@
 // "Share this trip" dialog: a link that carries the trip (no upload anywhere), or a GeoJSON file.
 
 import { h, esc, formatBytes } from './ui.js';
-import { shareLink, tripToGeoJSON, LONG_LINK } from './share.js';
+import { shareLink, tripToGeoJSON, LONG_LINK, DESC_MAX } from './share.js';
 
 const appBase = () => location.href.split('#')[0];
 
@@ -17,6 +17,7 @@ export async function openShareDialog(meta, features) {
   const canShare = !!navigator.share;
   const canShareFile = !!navigator.canShare?.({ files: [file] });
   const long = link && link.length > LONG_LINK;
+  const cutNotes = features.some((f) => (f.properties?.description || '').length > DESC_MAX);
 
   const dlg = h(`
     <dialog class="settings share">
@@ -24,7 +25,7 @@ export async function openShareDialog(meta, features) {
         <h3>Share “${esc(meta.name)}”</h3>
         ${link ? `
         <p>The link opens this app with your lines and waypoints. Whoever opens it downloads the same map area themselves. Nothing is uploaded anywhere: the trip is inside the link.</p>
-        <p class="muted small">Link: ${link.length.toLocaleString()} characters.${long ? ' <span class="warn">That’s long: some apps may cut it off. If it doesn’t open, send the file instead.</span>' : ''}</p>
+        <p class="muted small">Link: ${link.length.toLocaleString()} characters.${long ? ' <span class="warn">That’s long: some apps may cut it off. If it doesn’t open, send the file instead.</span>' : ''}${cutNotes ? ` Notes longer than ${DESC_MAX} characters are shortened in the link; the file keeps them whole.` : ''}</p>
         <div class="row">
           ${canShare ? '<button type="button" class="btn primary" data-x="share">Share link…</button>' : ''}
           <button type="button" class="btn${canShare ? '' : ' primary'}" data-x="copy">Copy link</button>
