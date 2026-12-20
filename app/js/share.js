@@ -28,6 +28,8 @@ const SIMPLIFY_M = 2;
 const PRECISION = 1e5;
 const DEFAULT_COLOR = { line: '#e4572e', point: '#d9381e', area: '#e4572e' };
 const DEFAULT_WIDTH = 3;
+// Waypoint notes are cut to this many characters in links (files keep the whole text).
+export const DESC_MAX = 140;
 // Links longer than this may be cut off by some messaging and mail apps.
 export const LONG_LINK = 8000;
 
@@ -133,7 +135,7 @@ export function tripToRecipe(meta, features) {
     const p = ft.properties || {};
     const props = {};
     if (p.name) props.name = p.name;
-    if (p.description) props.description = p.description;
+    if (p.description) props.description = p.description.length > DESC_MAX ? `${p.description.slice(0, DESC_MAX - 1)}…` : p.description;
     if (p.color && p.color.toLowerCase() !== DEFAULT_COLOR[p.kind]) props.color = p.color;
     if (p.kind !== 'point' && p.width && p.width !== DEFAULT_WIDTH) props.width = p.width;
     const extra = Object.keys(props).length ? [props] : [];

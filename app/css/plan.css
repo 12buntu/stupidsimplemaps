@@ -46,3 +46,5 @@
 .plan-side .field { display: block; margin: 10px 0; }
 .plan-side .field > span:first-child { font-weight: 600; font-size: 14px; }
 .plan-side .field .muted { display: block; margin-top: 4px; font-size: 13px; }
+.plan-list textarea.desc { margin: 2px 0 0; padding: 3px 6px; font-size: 13px; border-bottom-width: 1px; background: transparent; min-height: 26px; }
+.plan-list textarea.desc:placeholder-shown { color: var(--muted); }

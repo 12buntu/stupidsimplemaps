@@ -18,7 +18,7 @@ import { TRAILS_LAYER } from './network.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
 import { drawProfile } from './chart.js';
 import { personalDefaults } from './settings.js';
-import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, recipeToGeoJSON, SHARE_ROUTE, LONG_LINK } from './share.js';
+import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, recipeToGeoJSON, SHARE_ROUTE, LONG_LINK, DESC_MAX } from './share.js';
 import * as P from './plan-core.js';
 import { h, esc } from './ui.js';
 
@@ -461,7 +461,8 @@ export async function openPlanner(root) {
     $('.wpts').innerHTML = plan.points.map((p) => `
       <li data-id="${esc(p.id)}" class="${sel?.kind === 'wpt' && sel.id === p.id ? 'active' : ''}">
         <span class="dot"></span>
-        <div class="grow"><input type="text" class="name" value="${esc(p.name)}" placeholder="Name" aria-label="Waypoint name"></div>
+        <div class="grow"><input type="text" class="name" value="${esc(p.name)}" placeholder="Name" aria-label="Waypoint name">
+          <textarea class="desc" rows="1" maxlength="${DESC_MAX}" placeholder="Note (optional, ${DESC_MAX} characters)" aria-label="Waypoint note">${esc(p.description || '')}</textarea></div>
         <button class="btn small" data-x="del-wpt" aria-label="Delete waypoint" title="Delete waypoint">✕</button>
       </li>`).join('');
     $('.wpts-empty').classList.toggle('hidden', plan.points.length > 0);
@@ -698,7 +699,7 @@ export async function openPlanner(root) {
   // Text fields: one undo step per edit, taken when the field gets focus.
   let before = null;
   shell.addEventListener('focusin', (ev) => {
-    if (ev.target.matches('input.name, [name=tripName], input[type=color]')) before = JSON.parse(JSON.stringify(plan));
+    if (ev.target.matches('input.name, textarea.desc, [name=tripName], input[type=color]')) before = JSON.parse(JSON.stringify(plan));
   });
   const recordEdit = () => {
     if (before) history.push(before);
@@ -718,7 +719,8 @@ export async function openPlanner(root) {
         else l.name = ev.target.value;
       } else {
         const w = plan.points.find((x) => x.id === li.dataset.id);
-        w.name = ev.target.value;
+        if (ev.target.classList.contains('desc')) w.description = ev.target.value;
+        else w.name = ev.target.value;
       }
       renderMap();
     });
@@ -747,7 +749,7 @@ export async function openPlanner(root) {
         sel = { kind: 'wpt', id };
         renderMap();
         const w = plan.points.find((p) => p.id === id);
-        if (w && ev.target.tagName !== 'INPUT') map.easeTo({ center: w.c });
+        if (w && !['INPUT', 'TEXTAREA'].includes(ev.target.tagName)) map.easeTo({ center: w.c });
       }
     });
   }

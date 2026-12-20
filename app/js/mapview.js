@@ -4,7 +4,8 @@ import { PMTiles } from 'pmtiles';
 import { maplibregl, protocol } from './maplibre-setup.js';
 import mlcontour from 'maplibre-contour';
 import { BlobSource } from './pmtiles-writer.js';
-import { getFile, readJSON, tripSetting, setTripSetting } from './opfs.js';
+import { getFile, readJSON, writeJSON, tripSetting, setTripSetting } from './opfs.js';
+import { DESC_MAX } from './share.js';
 import { buildStyle, contourOptions } from './style.js';
 import { buildGraph, snapToGraph, route, routeVia, bestInsertion, viaNames } from './graph.js';
 import { pacingTimer } from './timer.js';
@@ -266,10 +267,116 @@ export async function openTrip(root, id) {
         <button class="btn" data-x="from">Route from here</button>
         <button class="btn" data-x="to">Route to here</button>
         <button class="btn primary" data-x="me" ${state.me ? '' : 'disabled'}>From my location</button>
-      </div>`);
+      </div>
+      <div class="row"><button class="btn small" data-x="edit">Edit</button><button class="btn small" data-x="del">Delete</button></div>`);
+    sheet.querySelector('[data-x=edit]').onclick = () => pinForm(f);
+    sheet.querySelector('[data-x=del]').onclick = async (ev) => {
+      const btn = ev.currentTarget;
+      if (!btn.dataset.confirm) {
+        btn.dataset.confirm = '1';
+        btn.textContent = 'Tap again to delete';
+        btn.classList.add('danger');
+        return;
+      }
+      fc.features.splice(fc.features.indexOf(f), 1);
+      closeSheet();
+      await savePoints().catch((e) => toast(`Couldn’t save: ${e.message}`));
+    };
     sheet.querySelector('[data-x=from]').onclick = () => startRoute({ A: c });
     sheet.querySelector('[data-x=to]').onclick = () => startRoute({ B: c });
     sheet.querySelector('[data-x=me]').onclick = () => startRoute({ A: state.me, B: c });
+  }
+
+  // ---- pins: long-press the map to drop a named pin; tap a pin to edit or delete it -------
+  async function savePoints() {
+    map.getSource('trip').setData(fc);
+    meta.counts = { ...(meta.counts || {}), point: fc.features.filter((x) => x.properties.kind === 'point').length };
+    await writeJSON(id, 'trip.json', data);
+    await writeJSON(id, 'meta.json', meta);
+  }
+  const pointAt = (c) => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: c } });
+  /** Form for a new pin at lonLat, or for editing an existing waypoint f. */
+  function pinForm(f, lonLat) {
+    let at = f ? f.geometry.coordinates : lonLat;
+    showSheet(`<h3>${f ? 'Edit waypoint' : 'New pin'}</h3>
+      <form class="pin">
+        <label>Name <input name="name" type="text" maxlength="60" placeholder="Pin" value="${esc(f?.properties.name || '')}"></label>
+        <label>Note <span class="muted small count"></span>
+          <textarea name="description" rows="2" maxlength="${DESC_MAX}">${esc(f?.properties.description || '')}</textarea></label>
+        <div class="row">
+          ${!f && state.me ? '<button type="button" class="btn small" data-x="here">Put it at my location</button>' : ''}
+        </div>
+        <div class="row end"><button type="button" class="btn" data-x="cancel">Cancel</button><button class="btn primary">Save</button></div>
+      </form>`);
+    map.getSource('hover').setData(pointAt(at));
+    const form = sheet.querySelector('form.pin');
+    const count = () => (form.querySelector('.count').textContent = `${form.description.value.length}/${DESC_MAX}`);
+    form.description.oninput = count;
+    count();
+    form.querySelector('[data-x=cancel]').onclick = closeSheet;
+    const here = form.querySelector('[data-x=here]');
+    if (here) here.onclick = () => {
+      at = state.me;
+      map.getSource('hover').setData(pointAt(at));
+      map.easeTo({ center: at });
+      here.disabled = true;
+    };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const name = form.name.value.trim();
+      const description = form.description.value.trim().slice(0, Math.max(DESC_MAX, f?.properties.description?.length || 0));
+      if (f) Object.assign(f.properties, { name, description });
+      else {
+        const c = [at[0], at[1]];
+        const ele = sampler ? await sampler.elevation(c[0], c[1]).catch(() => null) : null;
+        if (ele != null) c.push(ele);
+        fc.features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: { id: `p${Date.now().toString(36)}`, kind: 'point', name, description, color: '#d9381e', width: 3 } });
+      }
+      closeSheet();
+      try {
+        await savePoints();
+        toast(f ? 'Waypoint saved' : 'Pin saved');
+      } catch (e) {
+        toast(`Couldn’t save: ${e.message}`);
+      }
+    };
+    if (!f) form.name.focus();
+  }
+  // Long-press (touch) or right-click (mouse) drops a pin.
+  let pressedAt = 0;
+  const dropPin = (ll) => {
+    if (Date.now() - pressedAt < 1000) return; // touch and contextmenu can both fire
+    pressedAt = Date.now();
+    pinForm(null, ll);
+  };
+  {
+    const box = map.getCanvasContainer();
+    map.getCanvas().style.webkitTouchCallout = 'none';
+    let lp = null;
+    const cancel = () => {
+      clearTimeout(lp?.t);
+      lp = null;
+    };
+    box.addEventListener('touchstart', (ev) => {
+      cancel();
+      if (ev.touches.length !== 1) return;
+      const r = box.getBoundingClientRect();
+      const p = [ev.touches[0].clientX - r.left, ev.touches[0].clientY - r.top];
+      lp = { p, t: setTimeout(() => {
+        const ll = map.unproject(p);
+        lp = null;
+        navigator.vibrate?.(15);
+        dropPin([ll.lng, ll.lat]);
+      }, 550) };
+    }, { passive: true });
+    box.addEventListener('touchmove', (ev) => {
+      const r = box.getBoundingClientRect();
+      const t = ev.touches[0];
+      if (lp && (ev.touches.length !== 1 || Math.hypot(t.clientX - r.left - lp.p[0], t.clientY - r.top - lp.p[1]) > 10)) cancel();
+    }, { passive: true });
+    box.addEventListener('touchend', cancel, { passive: true });
+    box.addEventListener('touchcancel', cancel, { passive: true });
+    map.on('contextmenu', (e) => dropPin([e.lngLat.lng, e.lngLat.lat]));
   }
 
   // ---- routing ---------------------------------------------------------------------------
@@ -408,6 +515,7 @@ export async function openTrip(root, id) {
 
   // ---- map interaction -------------------------------------------------------------------
   map.on('click', (e) => {
+    if (Date.now() - pressedAt < 700) return; // the tap that ended a long-press
     if (state.mode === 'route') {
       const t = tapTarget(e);
       if (t.mark && /^\d+$/.test(t.mark)) {

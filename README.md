@@ -25,13 +25,14 @@ One static app, hosted on GitHub Pages. **Trips never touch this repo**: each tr
 - Tap a line: distance, gain/loss, elevation profile (drag on it to see the spot on the map), time estimates.
 - **Route** (⤳): tap a start and end, or "From my location", and the app finds the fastest way over your imported lines **and the default trails** (Tobler time, so it avoids needless climbs), and lists the trails it takes. Forest roads (tracks) count as trails; no road routing.
 - **Stops**: once A and B are set, tap more points to route A → 1 → 2 → … → B. Each stop goes where it adds the least time; tap a numbered stop to remove it. Use stops to force one way when there are several, and to get distance, climb and time for each leg.
+- **Pins**: long-press the map (right-click on a computer) to drop a named pin with an optional note (up to 140 characters); tap any waypoint to edit or delete it. Saved with the trip and included when you share it.
 - Time estimates: **Tobler** hiking function with a personal pace factor, and **Naismith** (5 km/h + 1 h per 600 m ascent, configurable, optional Langmuir descent corrections).
 
 ### Sharing a trip
 
 The share button (top bar of a trip) gives a **link that carries the trip itself**, with no server involved:
 
-- `…/stupidsimplemaps/#/s/1.<payload>`: `payload` is base64url of deflate-raw of a small JSON "recipe": the trip's lines, waypoints and areas, its saved region, and which layers and detail it used. Lines are simplified to 2 m and stored as [encoded polylines](https://developers.google.com/maps/documentation/utilities/polylinealgorithm) (precision 5, ~1 m), roughly 120–140 characters of link per km of line. The format is documented at the top of `app/js/share.js`.
+- `…/stupidsimplemaps/#/s/1.<payload>`: `payload` is base64url of deflate-raw of a small JSON "recipe": the trip's lines, waypoints and areas, its saved region, and which layers and detail it used. Waypoint notes are cut to 140 characters in links (the GeoJSON file keeps them whole). Lines are simplified to 2 m and stored as [encoded polylines](https://developers.google.com/maps/documentation/utilities/polylinealgorithm) (precision 5, ~1 m), roughly 120–140 characters of link per km of line. The format is documented at the top of `app/js/share.js`.
 - The part after `#` is never sent to any server. Map tiles are not in the link: the recipient's app downloads the same region from the same sources, exactly like a fresh import.
 - Opening a link shows the import screen with the sender's area and detail pre-set. In iOS Safari it also explains the handoff: Safari and the installed app keep separate trips, so **Copy trip link**, open the app, tap **Add shared trip** (reads the link from the clipboard, or paste it by hand).
 - Also: **GeoJSON file** export (full detail, elevations kept, simplestyle properties) through the share sheet or a download. It carries the same settings in an `ssm` member, so importing it under **New trip** starts from the sender's area and detail too.

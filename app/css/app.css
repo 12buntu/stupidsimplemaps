@@ -66,7 +66,7 @@ a { color: var(--ember); }
 .row.end { justify-content: flex-end; }
 
 /* Fields: filled, with a strong underline instead of a box. */
-input[type=text], input[type=url], input[type=number], select {
+input[type=text], input[type=url], input[type=number], select, textarea {
   display: block; width: 100%; margin-top: 4px; padding: 10px 10px 8px; font: inherit; font-size: 16px; font-weight: 400; color: var(--fg);
   border: 0; border-bottom: 2px solid var(--forest); border-radius: var(--r) var(--r) 0 0; background: var(--tile); }
 select { appearance: none; -webkit-appearance: none; padding-right: 32px;
@@ -184,3 +184,7 @@ dialog.share p { margin: 8px 0; }
 .sheet table.legs { border-collapse: collapse; margin: 0.4rem 0; font-size: 0.9rem; width: 100%; }
 .sheet table.legs th { text-align: left; font-weight: 600; white-space: nowrap; padding: 0.15rem 0.6rem 0.15rem 0; }
 .sheet table.legs td { padding: 0.15rem 0.4rem; text-align: right; white-space: nowrap; }
+/* Pin form (long-press the map) */
+.sheet form.pin label { display: block; margin: 8px 0; font-weight: 600; font-size: 14px; }
+textarea { resize: vertical; line-height: 1.35; }
+textarea:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
