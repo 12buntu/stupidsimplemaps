@@ -6,7 +6,7 @@ No app store, no account, no server holding your trips. It is a static web app t
 
 **Open the app:** https://12buntu.github.io/stupidsimplemaps/
 
-> The hosted instance currently carries map data for North Carolina and Virginia (Boone, the Blue Ridge, Shenandoah). Elsewhere it saves terrain and your own lines only. To cover another area, [host your own instance](#host-your-own-instance).
+> The hosted instance currently carries map data for North Carolina and Virginia (Boone, the Blue Ridge, Shenandoah). Elsewhere it saves terrain and your own lines only. To cover another area, [host your own instance](#host-your-own-instance), or send me a message to request a region.
 
 ## Features
 
