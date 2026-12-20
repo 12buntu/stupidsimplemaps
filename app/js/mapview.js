@@ -41,7 +41,7 @@ export async function openTrip(root, id) {
         <button class="btn round" data-act="locate" aria-label="Show my location">◎</button>
         <button class="btn round" data-act="compass" aria-label="Compass heading">➤</button>
         <button class="btn round" data-act="route" aria-label="Route between two points">⤳</button>
-        <button class="btn round" data-act="timer" aria-label="Pacing timer">⏱</button>
+        <button class="btn round" data-act="timer" aria-label="Pacing timer"><svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="13" r="7.2"/><path d="M8 2h4M10 2v3.8M10 13V9M16.2 6.8l1.3-1.3"/></svg></button>
       </div>
       <div class="sheet hidden" id="sheet"></div>
     </div>`);
