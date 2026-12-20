@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as P from '../app/js/plan-core.js';
 import { tripToRecipe, recipeToGeoJSON, encodeRecipe, decodeRecipe, tripToGeoJSON, readShareSettings } from '../app/js/share.js';
 import { normalizeGeoJSON } from '../app/js/geojson.js';
-import { haversine } from '../app/js/geo.js';
+import { haversine, densify } from '../app/js/geo.js';
 import { buildGraph } from '../app/js/graph.js';
 
 // A small trail network: an east-west trail with a north spur, ~1 km each, near Boone.
@@ -165,4 +165,44 @@ test('roads: snap value survives keys, files and reversing', () => {
   const g = buildGraph(NET);
   const fitted = P.fitLine(line(at(0, 0), at(1000, 0), 40), g, { snap: 'r' });
   assert.ok(fitted.slice(1).every((p) => p.snap === 'r'));
+});
+
+// ---- overlap and direction ----
+const path = (...pts) => P.joinLegs(pts.slice(1).map((p, i) => densify([pts[i], p], P.DENSIFY_M)));
+
+test('repeatedSegments finds both passes of an out-and-back', () => {
+  const c = path(at(0, 0), at(1000, 0), at(0, 5)); // back 5 m to the side, as a routed trail may
+  const { seg, length } = P.repeatedSegments(c);
+  // Each pass is ~1000 m; only the ~60 m around the turnaround isn't flagged.
+  assert.ok(length > 1800 && length < 2000, `length ${length}`);
+  assert.equal(seg[0], 1);
+  assert.equal(seg.at(-1), 1);
+  assert.equal(P.loopDirection(c), null);
+});
+
+test('repeatedSegments: key-shaped route flags only the stem; loop direction', () => {
+  // Stem 500 m north, a 400 m square loop clockwise (seen from above), then back down the stem.
+  const k = path(at(0, 0), at(0, 500), at(200, 500), at(200, 900), at(-200, 900), at(-200, 500), at(0, 500), at(0, 0));
+  const { length } = P.repeatedSegments(k);
+  assert.ok(length > 900 && length < 1050, `stem length ${length}`);
+  assert.equal(P.loopDirection(k), 'counterclockwise'); // E, N, W, S
+  assert.equal(P.loopDirection(k.slice().reverse()), 'clockwise');
+});
+
+test('repeatedSegments ignores a plain crossing', () => {
+  const c = path(at(0, 0), at(1000, 0), at(1000, 300), at(500, 300), at(500, -300));
+  assert.equal(P.repeatedSegments(c).length, 0);
+});
+
+test('splitLegsByRepeat keeps every coordinate and splits at run edges', () => {
+  const legs = [densify([at(0, 0), at(1000, 0)], P.DENSIFY_M), densify([at(1000, 0), at(1000, 600)], P.DENSIFY_M), densify([at(1000, 600), at(1000, 0), at(0, 0)], P.DENSIFY_M)];
+  const { seg } = P.repeatedSegments(P.joinLegs(legs));
+  const parts = P.splitLegsByRepeat(legs, seg);
+  for (let i = 0; i < legs.length; i++) {
+    const mine = parts.filter((p) => p.leg === i);
+    assert.equal(mine.reduce((n, p) => n + p.coords.length - 1, 0), legs[i].length - 1);
+    assert.deepEqual(mine[0].coords[0], legs[i][0]);
+    assert.deepEqual(mine.at(-1).coords.at(-1), legs[i].at(-1));
+  }
+  assert.ok(parts.some((p) => p.rep === 1) && parts.some((p) => p.rep === 0));
 });

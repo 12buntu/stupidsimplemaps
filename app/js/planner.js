@@ -124,6 +124,34 @@ class TrailSource {
   }
 }
 
+/**
+ * Arrowhead pointing along the line (+x), as a signed distance field so MapLibre can color it
+ * per line and give it a halo (alpha 0.75 at the edge, falling 1/8 per pixel outward).
+ */
+function arrowImage() {
+  const S = 32;
+  const tri = [[25, 16], [9, 6], [12, 16], [9, 26]]; // chevron-like arrowhead, notched at the back
+  const data = new Uint8ClampedArray(S * S * 4);
+  const segDist = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+  };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const p = [x + 0.5, y + 0.5];
+    let d = Infinity;
+    let inside = false;
+    for (let i = 0, j = tri.length - 1; i < tri.length; j = i++) {
+      const [a, b] = [tri[i], tri[j]];
+      d = Math.min(d, segDist(p, a, b));
+      if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+    const sd = inside ? -d : d;
+    data[(y * S + x) * 4 + 3] = 255 * (0.75 - sd / 8);
+  }
+  return { width: S, height: S, data };
+}
+
 // ---- page --------------------------------------------------------------------------------
 
 export async function openPlanner(root) {
@@ -244,6 +272,7 @@ export async function openPlanner(root) {
             <li>Drag a point to move it. Click on a line to insert a point there.</li>
             <li>Right-click a point, or select it and press <b>Delete</b> (or the Delete button on the map), to remove it.</li>
             <li><b>Ctrl+Z</b> undo, <b>Ctrl+Shift+Z</b> redo, <b>W</b> waypoints, <b>R</b> route points, <b>Esc</b> deselect.</li>
+            <li>Arrows show which way a line goes. Where it retraces itself (out-and-back, the stem of a lollipop), the two passes are drawn side by side, each on its right.</li>
             <li>Your draft is kept in this browser until you start over.</li>
           </ul>
         </details>
@@ -341,10 +370,27 @@ export async function openPlanner(root) {
   const add = (l) => map.addLayer(l);
   const lineLayout = { 'line-cap': 'round', 'line-join': 'round' };
   const straight = ['!=', ['get', 'kind'], 'trail'];
-  add({ id: 'plan-legs-casing', type: 'line', source: 'plan-legs', layout: lineLayout, paint: { 'line-color': ['case', ['get', 'active'], C.forest, C.parchment], 'line-width': ['case', ['get', 'active'], 8, 6], 'line-opacity': 0.85 } });
-  add({ id: 'plan-legs', type: 'line', source: 'plan-legs', filter: ['!', straight], layout: lineLayout, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'active'], 4.5, 3.5] } });
+  // Where a line goes over ground it already covered (out-and-back, the stem of a key-shaped
+  // route), each pass is drawn beside the other, on its right, like the two lanes of a road;
+  // arrows along every line show which way it goes.
+  const REP_OFF = 3.5;
+  const rep = ['==', ['get', 'rep'], 1];
+  const width = (normal, inactive) => ['case', rep, 3, ['get', 'active'], normal, inactive];
+  add({ id: 'plan-legs-casing', type: 'line', source: 'plan-legs', layout: lineLayout, paint: { 'line-color': ['case', ['get', 'active'], C.forest, C.parchment], 'line-width': ['case', rep, 6.5, ['get', 'active'], 8, 6], 'line-offset': ['case', rep, REP_OFF, 0], 'line-opacity': 0.85 } });
+  add({ id: 'plan-legs', type: 'line', source: 'plan-legs', filter: ['!', straight], layout: lineLayout, paint: { 'line-color': ['get', 'color'], 'line-width': width(4.5, 3.5), 'line-offset': ['case', rep, REP_OFF, 0] } });
   // Butt caps: round caps would fill the gaps between dashes.
-  add({ id: 'plan-legs-straight', type: 'line', source: 'plan-legs', filter: straight, layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'active'], 4.5, 3.5], 'line-dasharray': [2, 1.5], 'line-opacity': ['case', ['==', ['get', 'kind'], 'pending'], 0.5, 1] } });
+  add({ id: 'plan-legs-straight', type: 'line', source: 'plan-legs', filter: straight, layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': width(4.5, 3.5), 'line-offset': ['case', rep, REP_OFF, 0], 'line-dasharray': [2, 1.5], 'line-opacity': ['case', ['==', ['get', 'kind'], 'pending'], 0.5, 1] } });
+  map.addImage('plan-arrow', arrowImage(), { sdf: true });
+  add({
+    id: 'plan-arrows', type: 'symbol', source: 'plan-legs', minzoom: 11, filter: ['!=', ['get', 'kind'], 'pending'],
+    layout: {
+      'symbol-placement': 'line', 'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 11, 70, 16, 110],
+      'icon-image': 'plan-arrow', 'icon-size': ['case', rep, 0.6, ['get', 'active'], 0.8, 0.65],
+      'icon-offset': ['case', rep, ['literal', [0, REP_OFF / 0.6]], ['literal', [0, 0]]],
+      'icon-rotation-alignment': 'map', 'icon-keep-upright': false, 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+    },
+    paint: { 'icon-color': ['get', 'color'], 'icon-halo-color': ['case', ['get', 'active'], C.forest, C.parchment], 'icon-halo-width': 1.5 },
+  });
   add({ id: 'plan-legs-hit', type: 'line', source: 'plan-legs', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 16 } });
   add({ id: 'plan-wpts', type: 'circle', source: 'plan-wpts', paint: { 'circle-radius': ['case', ['get', 'sel'], 9, 7], 'circle-color': '#d9381e', 'circle-stroke-color': ['case', ['get', 'sel'], C.gold, C.parchment], 'circle-stroke-width': ['case', ['get', 'sel'], 3.5, 2] } });
   add({
@@ -406,6 +452,18 @@ export async function openPlanner(root) {
     if (!legs.length || legs.some((g) => !legCache.has(g.key))) return null;
     return P.joinLegs(legs.map((g) => legCache.get(g.key).coords));
   }
+  /** repeatedSegments() of a fully routed line (cached on its legs), or null while routing. */
+  const repeatCache = new Map(); // line id -> {key, value}
+  function repeatsOf(line) {
+    const coords = coordsOf(line);
+    if (!coords) return null;
+    const key = P.legsOf(line).map((g) => g.key).join('|');
+    const hit = repeatCache.get(line.id);
+    if (hit?.key === key) return hit.value;
+    const value = P.repeatedSegments(coords);
+    repeatCache.set(line.id, { key, value });
+    return value;
+  }
   async function settled() {
     ensureLegs();
     while (legJobs.size) await Promise.all([...legJobs.values()]);
@@ -424,11 +482,14 @@ export async function openPlanner(root) {
   function renderMap() {
     onZoom();
     const legs = [];
-    for (const l of plan.lines)
-      for (const g of P.legsOf(l)) {
-        const r = legOf(g);
-        legs.push({ type: 'Feature', properties: { line: l.id, i: g.i, color: l.color, kind: r.kind, active: l.id === plan.active }, geometry: { type: 'LineString', coordinates: r.coords } });
-      }
+    for (const l of plan.lines) {
+      const gs = P.legsOf(l);
+      const rs = gs.map(legOf);
+      const seg = repeatsOf(l)?.seg;
+      const parts = seg ? P.splitLegsByRepeat(rs.map((r) => r.coords), seg) : rs.map((r, leg) => ({ leg, rep: 0, coords: r.coords }));
+      for (const { leg, rep, coords } of parts)
+        legs.push({ type: 'Feature', properties: { line: l.id, i: gs[leg].i, color: l.color, kind: rs[leg].kind, rep, active: l.id === plan.active }, geometry: { type: 'LineString', coordinates: coords } });
+    }
     map.getSource('plan-legs').setData({ type: 'FeatureCollection', features: legs });
     const al = P.activeLine(plan);
     const n = al?.pts.length ?? 0;
@@ -488,7 +549,11 @@ export async function openPlanner(root) {
     const legs = P.legsOf(al).map((g) => legCache.get(g.key));
     const off = legs.filter((r) => r.kind === 'straight').length;
     const failed = legs.filter((r) => r.reason === 'nopath' || r.reason === 'far' || r.reason === 'long' || r.reason === 'error').length;
+    const repeated = repeatsOf(al)?.length || 0;
+    const loop = P.loopDirection(coords, { repeatedM: repeated });
     note.textContent = [
+      loop ? `Loop, ${loop} (arrows show the way).` : '',
+      repeated ? `${formatDistance(repeated / 2, units())} is walked twice, out and back (drawn as two side-by-side lines, one each way).` : '',
       off ? `${off} of ${legs.length} legs off-trail (dashed).` : '',
       failed ? `${failed} couldn’t follow trails (no trail near a point, trails don’t connect, or too long a leg) and go straight.` : '',
     ].filter(Boolean).join(' ');
