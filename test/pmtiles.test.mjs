@@ -82,3 +82,18 @@ test('extract copies a bbox from a remote archive over HTTP range requests', asy
     server.close();
   }
 });
+
+test('a failed write stops the writer at the next tile, not only at finish', async () => {
+  let writes = 0;
+  const sink = {
+    async write() {
+      if (++writes >= 2) throw new Error('QuotaExceededError: disk full');
+    },
+  };
+  const w = new PMTilesWriter(sink);
+  w.addTile(0, 0, 0, new Uint8Array([1]));
+  w.addTile(1, 0, 0, new Uint8Array([2]));
+  await assert.rejects(w.drain(), /disk full/);
+  assert.throws(() => w.addTile(1, 1, 0, new Uint8Array([3])), /disk full/);
+  await assert.rejects(w.finish({}), /disk full/);
+});

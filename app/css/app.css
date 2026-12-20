@@ -111,10 +111,10 @@ progress::-moz-progress-bar { background: var(--ember); }
 .trips { list-style: none; padding: 0; margin: 16px 0; }
 .trips li { display: flex; align-items: center; gap: 8px; background: var(--card); border-radius: var(--r);
   padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line); }
-.trips a { flex: 1; text-decoration: none; color: inherit; display: flex; flex-direction: column; }
+.trips a, .trips .broken { flex: 1; text-decoration: none; color: inherit; display: flex; flex-direction: column; }
 .trips a span { color: var(--muted); font-size: 13px; }
-.trips a.disabled { pointer-events: none; color: var(--muted); }
-.trips a.disabled span { color: var(--danger); }
+.trips .broken { color: var(--muted); }
+.trips .broken span { color: var(--danger); font-size: 13px; }
 
 /* Trip map: hard corners */
 .trip { position: fixed; inset: 0; --r: 0px; }

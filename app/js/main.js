@@ -1,5 +1,5 @@
 // App entry: routing between the trip list, the importer and a trip's map.
-import { listTrips, deleteTrip } from './opfs.js';
+import { listTrips, deleteTrip, sweepIncomplete } from './opfs.js';
 import { h, esc, formatBytes } from './ui.js';
 import { loadConfig } from './sources.js';
 import { tagRoot, lockPageZoom, isStandalone, separateAppStorage, canPromptInstall, promptInstall, onInstallChange, installSteps } from './platform.js';
@@ -36,8 +36,12 @@ async function render() {
   }
 }
 
+// Once per launch: storage left behind by saves that were killed (app closed mid-download).
+let swept = null;
+
 async function renderList() {
   document.title = 'Stupid Simple Maps';
+  await (swept ||= sweepIncomplete().catch(() => {}));
   const trips = await listTrips();
   const est = await navigator.storage.estimate?.().catch(() => null);
   const persisted = await navigator.storage.persisted?.().catch(() => false);
@@ -49,10 +53,12 @@ async function renderList() {
       <ul class="trips">
         ${trips.map((t) => `
           <li data-id="${esc(t.id)}">
-            <a href="#/trip/${encodeURIComponent(t.id)}" class="${t.broken ? 'disabled' : ''}">
+            ${t.broken
+              ? `<div class="broken"><b>${esc(t.name)}</b><span>Did not finish saving</span></div>`
+              : `<a href="#/trip/${encodeURIComponent(t.id)}">
               <b>${esc(t.name)}</b>
-              <span>${t.broken ? 'Did not finish saving' : `${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}`}</span>
-            </a>
+              <span>${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}</span>
+            </a>`}
             <button class="btn small" data-x="del" aria-label="Delete">Delete</button>
           </li>`).join('')}
       </ul>

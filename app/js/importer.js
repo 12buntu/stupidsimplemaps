@@ -9,7 +9,7 @@ import { appSettings, resolveRegion, TRAILS_ATTRIBUTION } from './sources.js';
 import { buildStyle } from './style.js';
 import { extractPMTiles, extractXYZ, isPMTilesUrl } from './extract.js';
 import { PMTilesWriter, BlobSource, TileType, Compression } from './pmtiles-writer.js';
-import { openSink, writeJSON, getFile, deleteTrip } from './opfs.js';
+import { openSink, writeJSON, getFile, deleteTrip, saveLock } from './opfs.js';
 import { DemSampler } from './dem.js';
 import { readNetwork } from './network.js';
 import { PMTiles } from 'pmtiles';
@@ -157,13 +157,6 @@ export async function openImporter(root, shared = null) {
     let raw;
     try {
       raw = await readTripFile(file);
-      normalizeGeoJSON(raw); // throws early on files that aren't GeoJSON
-    } catch (e) {
-      err.textContent = `Couldn't read that file: ${e.message}`;
-      err.classList.remove('hidden');
-      return;
-    }
-    try {
       await load(raw, file.name.replace(TRIP_FILE_EXT, '').replace(/[_-]+/g, ' '));
       err.classList.add('hidden');
     } catch (e) {
@@ -250,7 +243,7 @@ export async function openImporter(root, shared = null) {
     const est = estimate();
     try {
       await navigator.storage.persist?.();
-      const { quota, usage } = (await navigator.storage.estimate?.()) || {};
+      const { quota, usage = 0 } = (await navigator.storage.estimate?.()) || {};
       if (quota && est > (quota - usage) * 0.9)
         return showError(`Not enough space: needs about ${formatBytes(est)}, ${formatBytes(quota - usage)} free. Use less margin or detail.`);
     } catch {
@@ -259,8 +252,14 @@ export async function openImporter(root, shared = null) {
     await save({ name, useBasemap, useTerrain, useTrails, maxZoom: Number($('[name=maxzoom]').value), demZoom: Number($('[name=demzoom]').value) });
   };
 
-  async function save({ name, useBasemap, useTerrain, useTrails, maxZoom, demZoom }) {
-    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'trip'}-${Date.now().toString(36)}`;
+  async function save(opts) {
+    const id = `${opts.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'trip'}-${Date.now().toString(36)}`;
+    // Held for the whole save, so the launch sweep never deletes a save that is still running.
+    if (navigator.locks) return navigator.locks.request(saveLock(id), () => saveTrip(id, opts));
+    return saveTrip(id, opts);
+  }
+
+  async function saveTrip(id, { name, useBasemap, useTerrain, useTrails, maxZoom, demZoom }) {
     const b = bbox();
     const ctrl = new AbortController();
     const sinks = [];
@@ -334,8 +333,8 @@ export async function openImporter(root, shared = null) {
       await writeJSON(id, 'meta.json', meta); // written last: its presence marks a complete trip
       location.hash = `#/trip/${id}`;
     } catch (e) {
-      sinks.forEach((s) => s.abort());
-      await deleteTrip(id).catch(() => {});
+      await Promise.all(sinks.map((s) => s.abort()));
+      await deleteTrip(id).catch((err) => console.warn('Could not remove the unfinished trip; it is removed at next launch.', err));
       $('.step3').classList.add('hidden');
       $('.step2').classList.remove('hidden');
       showError(ctrl.signal.aborted ? 'Cancelled.' : `Saving failed: ${e.message}`);

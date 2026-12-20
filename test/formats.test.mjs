@@ -92,3 +92,11 @@ test('XML reader: entities, attributes with > in quotes, DOCTYPE, prefixes', () 
   assert.equal(r.children[0].text, '<t>');
   assert.equal(r.children[1].name, 'c');
 });
+
+test('oversized files and KMZ contents are refused before parsing', async () => {
+  const { readTripFile, MAX_TRIP_FILE } = await import('../app/js/formats.js');
+  const { zipSync } = await import('fflate');
+  await assert.rejects(readTripFile({ name: 'big.gpx', size: MAX_TRIP_FILE + 1, arrayBuffer: () => assert.fail('read') }), /too big/);
+  const zip = zipSync({ 'doc.kml': new Uint8Array(MAX_TRIP_FILE + 1) });
+  await assert.rejects(readTripFile(new File([zip], 'bomb.kmz')), /too big/);
+});

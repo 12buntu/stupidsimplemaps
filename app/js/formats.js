@@ -7,14 +7,23 @@
 export const TRIP_FILE_ACCEPT = '.json,.geojson,.gpx,.kml,.kmz,application/geo+json,application/json,application/gpx+xml,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz';
 export const TRIP_FILE_EXT = /\.(geo)?json$|\.gpx$|\.kmz?$/i;
 
+/** Largest trip file, and largest KML inside a KMZ. A big multi-day GPX is a few MB. */
+export const MAX_TRIP_FILE = 50e6;
+
 /** A File (or Blob with a name) to a GeoJSON object. Throws a readable Error on anything else. */
 export async function readTripFile(file) {
   const name = file.name || '';
+  if (file.size > MAX_TRIP_FILE) throw new Error(`File is too big (${Math.round(file.size / 1e6)} MB; the limit is ${MAX_TRIP_FILE / 1e6} MB).`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   // KMZ is a zip holding a .kml: "PK" signature.
   if (/\.kmz$/i.test(name) || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
     const { unzipSync } = await import('fflate');
-    const entries = unzipSync(bytes, { filter: (f) => /\.kml$/i.test(f.name) });
+    let tooBig = false;
+    const entries = unzipSync(bytes, {
+      // originalSize comes from the zip directory; fflate also stops at it while inflating.
+      filter: (f) => /\.kml$/i.test(f.name) && !(tooBig ||= f.originalSize > MAX_TRIP_FILE),
+    });
+    if (tooBig) throw new Error(`The KML inside this KMZ is too big (limit ${MAX_TRIP_FILE / 1e6} MB).`);
     const key = Object.keys(entries).sort((a, b) => (a === 'doc.kml' ? -1 : b === 'doc.kml' ? 1 : a.split('/').length - b.split('/').length))[0];
     if (!key) throw new Error('No KML inside this KMZ.');
     return kmlToGeoJSON(new TextDecoder().decode(entries[key]));
