@@ -4,6 +4,7 @@ import * as P from '../app/js/plan-core.js';
 import { tripToRecipe, recipeToGeoJSON, encodeRecipe, decodeRecipe, tripToGeoJSON, readShareSettings } from '../app/js/share.js';
 import { normalizeGeoJSON } from '../app/js/geojson.js';
 import { haversine } from '../app/js/geo.js';
+import { buildGraph } from '../app/js/graph.js';
 
 // A small trail network: an east-west trail with a north spur, ~1 km each, near Boone.
 const O = [-81.7, 36.2];
@@ -109,16 +110,45 @@ test('export: features -> share recipe and GeoJSON the app imports; planner reop
   assert.ok(readShareSettings(fc));
 });
 
-test('planFromGeoJSON turns plain lines into off-trail control points', () => {
+test('importGeoJSON turns plain lines into simplified off-trail control points', () => {
+  const zig = line(at(0, 0), at(1000, 0), 100).map((c, i) => (i % 25 === 12 ? [c[0], c[1] + north(40)] : c));
   const fc = { type: 'FeatureCollection', features: [
-    { type: 'Feature', properties: { title: 'CalTopo line', stroke: '#FF0000' }, geometry: { type: 'LineString', coordinates: line(at(0, 0), at(1000, 0), 100) } },
+    { type: 'Feature', properties: { title: 'CalTopo line', stroke: '#FF0000' }, geometry: { type: 'LineString', coordinates: zig } },
     { type: 'Feature', properties: { title: 'Lake' }, geometry: { type: 'Point', coordinates: at(10, 10) } },
+    { type: 'Feature', properties: { title: 'Folder', class: 'Folder' }, geometry: null },
   ] };
-  const plan = P.planFromGeoJSON(fc);
+  const { plan, raw } = P.importGeoJSON(fc);
   assert.equal(plan.lines.length, 1);
   const pts = plan.lines[0].pts;
-  assert.ok(pts.length >= 20 && pts.length <= 30, `${pts.length} points`);
+  // straight runs collapse, the four 40 m spikes stay (3 points each) plus the ends
+  assert.ok(pts.length >= 10 && pts.length <= 16, `${pts.length} points`);
   assert.ok(pts.every((p) => !p.snap));
   assert.equal(plan.lines[0].color, '#FF0000');
   assert.equal(plan.points[0].name, 'Lake');
+  assert.equal(raw.get(plan.lines[0].id).length, zig.length);
+});
+
+// A drawn line that follows the trails with GPS-like wobble.
+const wobble = (coords, m = 6) => coords.map((c, i) => [c[0] + east(Math.sin(i * 1.7) * m), c[1] + north(Math.cos(i * 1.3) * m)]);
+
+test('fitLine: a line along the trails becomes a few trail legs', () => {
+  const g = buildGraph(NET);
+  const drawn = wobble([...line(at(20, 0), at(500, 0), 50), ...line(at(500, 0), at(500, 950), 90).slice(1)]);
+  const pts = P.fitLine(drawn, g);
+  assert.ok(pts.length <= 4, `${pts.length} points`);
+  assert.ok(pts.slice(1).every((p) => p.snap));
+  assert.ok(haversine(pts[0].c, at(20, 0)) < 15);
+  assert.ok(haversine(pts.at(-1).c, at(500, 950)) < 15);
+});
+
+test('fitLine: an off-trail stretch stays straight, trail parts still snap', () => {
+  const g = buildGraph(NET);
+  // along the east-west trail, then 600 m north through the woods from its east end, then back
+  const out = line(at(1000, 0), at(1000, 600), 60).slice(1);
+  const drawn = [...line(at(0, 0), at(1000, 0), 100), ...out, ...out.slice().reverse().slice(1)];
+  const pts = P.fitLine(drawn, g);
+  assert.ok(pts[1].snap, 'trail part snaps');
+  const off = pts.filter((p) => !p.snap);
+  assert.ok(off.some((p) => haversine(p.c, at(1000, 600)) < 10), 'keeps the far off-trail point');
+  assert.ok(pts.length <= 8, `${pts.length} points`);
 });

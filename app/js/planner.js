@@ -11,7 +11,8 @@ import { isPMTilesUrl } from './extract.js';
 import { buildStyle, contourOptions } from './style.js';
 import { C, useDots } from './theme.js';
 import { DemSampler } from './dem.js';
-import { tilesInBbox, bboxOf, densify } from './geo.js';
+import { tilesInBbox, bboxOf, densify, padBbox, cumulativeDistance } from './geo.js';
+import { buildGraph } from './graph.js';
 import { tileLines, joinPieces } from './mvt.js';
 import { TRAILS_LAYER } from './network.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
@@ -173,6 +174,13 @@ export async function openPlanner(root) {
 
         <section>
           <h3>Open</h3>
+          <div class="field small"><span>Lines from CalTopo and other apps</span>
+            <div class="seg" role="radiogroup" aria-label="Import lines">
+              <label><input type="radio" name="importMode" value="fit"><span>Fit to trails</span></label>
+              <label><input type="radio" name="importMode" value="exact"><span>Exact shape</span></label>
+            </div>
+            <span class="muted">Fit to trails: a few points, legs follow the trails wherever your line does. Exact shape: off-trail points every few metres.</span>
+          </div>
           <div class="row">
             <label class="btn small file">GeoJSON file…<input type="file" accept=".json,.geojson,application/geo+json,application/json" hidden></label>
             <button class="btn small" data-x="clear">Start over</button>
@@ -215,6 +223,11 @@ export async function openPlanner(root) {
   form.terrainZoom.value = String(prefs.terrainZoom);
   form.trails.checked = prefs.trails;
   form.pace.value = prefs.pace;
+  shell.querySelector(`[name=importMode][value=${prefs.importMode === 'exact' ? 'exact' : 'fit'}]`).checked = true;
+  shell.querySelectorAll('[name=importMode]').forEach((r) => (r.onchange = () => {
+    prefs.importMode = r.value;
+    savePrefs();
+  }));
   shell.querySelector(`[name=units][value=${prefs.units}]`).checked = true;
   const status = (msg) => {
     $('.status').textContent = msg || '';
@@ -362,6 +375,7 @@ export async function openPlanner(root) {
     });
   }
   function renderMap() {
+    onZoom();
     const legs = [];
     for (const l of plan.lines)
       for (const g of P.legsOf(l)) {
@@ -839,21 +853,57 @@ export async function openPlanner(root) {
     $('.open-error').textContent = msg || '';
     $('.open-error').classList.toggle('hidden', !msg);
   };
-  function openGeoJSON(fc) {
-    const next = P.planFromGeoJSON(fc);
+  let opening = false;
+  async function openGeoJSON(fc) {
+    if (opening) return;
+    const { plan: next, raw } = P.importGeoJSON(fc);
     if (!next.lines.length && !next.points.length) throw new Error('No lines or points found.');
     openError('');
+    const b = bboxOf({ type: 'MultiPoint', coordinates: [...next.lines.flatMap((l) => l.pts.map((p) => p.c)), ...next.points.map((p) => p.c)] });
+    if (b) map.fitBounds(b, { padding: 40, maxZoom: 15 });
+    if (raw.size && prefs.importMode !== 'exact' && trails) {
+      opening = true;
+      try {
+        let k = 0;
+        for (const l of next.lines) {
+          if (!raw.has(l.id)) continue;
+          status(`Fitting “${l.name || 'line'}” to trails (${++k} of ${raw.size})…`);
+          l.pts = await fitToTrails(raw.get(l.id));
+        }
+      } finally {
+        opening = false;
+        status('');
+      }
+    }
     sel = null;
     commit(() => (plan = next));
-    const b = planBbox();
-    if (b) map.fitBounds(b, { padding: 40, maxZoom: 15 });
+  }
+  /** Control points that follow trails where the line does, a chunk of up to ~8 km at a time. */
+  async function fitToTrails(coords) {
+    const d = cumulativeDistance(coords);
+    const chunks = [];
+    let from = 0;
+    for (let i = 1; i < coords.length; i++)
+      if (d[i] - d[from] >= 8000 || i === coords.length - 1) {
+        chunks.push(coords.slice(from, i + 1));
+        from = i;
+      }
+    const out = [];
+    for (const chunk of chunks) {
+      const net = await trails.linesIn(padBbox(bboxOf({ type: 'LineString', coordinates: chunk }), 0.3));
+      await new Promise((r) => setTimeout(r)); // let the status line paint
+      const pts = net ? P.fitLine(chunk, buildGraph(net)) : P.importGeoJSON({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: chunk } }).plan.lines[0].pts;
+      // Chunks share their end point: the next chunk's first leg starts where this one ended.
+      out.push(...(out.length ? pts.slice(1) : pts));
+    }
+    return out;
   }
   shell.querySelector('.file input').onchange = async (ev) => {
     const file = ev.target.files[0];
     ev.target.value = '';
     if (!file) return;
     try {
-      openGeoJSON(JSON.parse(await file.text()));
+      await openGeoJSON(JSON.parse(await file.text()));
     } catch (e) {
       openError(`Couldn't open ${file.name}: ${e.message}`);
     }
@@ -863,7 +913,7 @@ export async function openPlanner(root) {
     const payload = findPayload($('[name=paste]').value);
     if (!payload) return openError('That isn’t a trip link. It should contain “#/s/”.');
     try {
-      openGeoJSON(recipeToGeoJSON(await decodeRecipe(payload)));
+      await openGeoJSON(recipeToGeoJSON(await decodeRecipe(payload)));
       $('[name=paste]').value = '';
     } catch (e) {
       openError(e.message);

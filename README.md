@@ -44,6 +44,7 @@ The share button (top bar of a trip) gives a **link that carries the trip itself
 - Drag points to move them, click a line to insert a point, right-click or Delete to remove one, Ctrl+Z / Ctrl+Shift+Z to undo and redo. Several lines (days) and named waypoints.
 - Live distance, gain/loss, Tobler and Naismith times, and the elevation profile of the selected line.
 - **Make share link** gives the same `#/s/1.…` link the app's share button makes; **Download GeoJSON** gives the same file, plus the planner's control points (`ssm.plan`) so the planner can reopen and keep editing it. Both carry the region margin and detail to save.
+- **Open** a GeoJSON from CalTopo or elsewhere: with **Fit to trails** (default) each line becomes a few control points with trail-following legs wherever the routed path stays within 25 m of the line (and isn't over 15% longer), and simplified off-trail points elsewhere. **Exact shape** keeps every bend as off-trail points (simplified to 5 m). Files exported by the planner reopen with their own control points.
 - Online only: map tiles stream from the same hosted sources the app saves trips from (basemap and trails PMTiles on R2, AWS terrain), and the trail network is read tile by tile from the hosted trail PMTiles. The planner is not in the service worker's offline cache, so it adds nothing to the phone app. The draft is kept in the browser's `localStorage`.
 
 ## Storage

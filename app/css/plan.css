@@ -43,3 +43,6 @@
 }
 .zoom-hint { position: absolute; z-index: 2; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: none;
   background: var(--forest); color: var(--parchment); padding: 6px 12px; border-radius: var(--r); font-size: 14px; font-weight: 600; }
+.plan-side .field { display: block; margin: 10px 0; }
+.plan-side .field > span:first-child { font-weight: 600; font-size: 14px; }
+.plan-side .field .muted { display: block; margin-top: 4px; font-size: 13px; }

@@ -7,7 +7,8 @@
 // separately (routeLeg) and cached by their key, so moving one point only re-routes its two legs.
 
 import { buildGraph, snapToGraph, route } from './graph.js';
-import { bboxOf, densify, haversine, padBbox } from './geo.js';
+import { bboxOf, densify, haversine, padBbox, cumulativeDistance, projectOnSegment } from './geo.js';
+import { simplify } from './share.js';
 
 export const LINE_COLORS = ['#e4572e', '#7b3fa0', '#1b8a5a', '#b8860b', '#c2185b', '#00838f'];
 export const DENSIFY_M = 25;
@@ -117,10 +118,12 @@ export function planRegion(features, marginKm) {
 /**
  * A plan from any GeoJSON: an export of this planner (control points kept), a CalTopo export,
  * or a shared trip. Lines without control points become off-trail lines through their vertices,
- * thinned to about one point per `thinM`.
+ * simplified to within `exactTolM` of the original (Douglas-Peucker).
+ * Returns {plan, raw}: raw maps those lines' ids to their original coordinates, for fitLine().
  */
-export function planFromGeoJSON(fc, { thinM = 40 } = {}) {
+export function importGeoJSON(fc, { exactTolM = 5 } = {}) {
   const plan = emptyPlan();
+  const raw = new Map();
   plan.name = typeof fc?.name === 'string' ? fc.name : '';
   const saved = fc?.ssm?.plan;
   if (saved && Array.isArray(saved.lines)) {
@@ -143,21 +146,111 @@ export function planFromGeoJSON(fc, { thinM = 40 } = {}) {
   for (const f of feats) walk(f.geometry, f.properties || {});
   if (!plan.lines.length) {
     for (const { coords, props } of lineGeoms) {
-      if (!coords || coords.length < 2) continue;
+      const c2 = (coords || []).filter((c) => Number.isFinite(c?.[0]) && Number.isFinite(c?.[1])).map((c) => [Number(c[0]), Number(c[1])]);
+      if (c2.length < 2) continue;
       const line = addLine(plan, String(props.title ?? props.name ?? '').trim());
       const color = props.stroke ?? props['marker-color'];
       if (typeof color === 'string' && /^#?[0-9a-f]{6}$/i.test(color)) line.color = color.startsWith('#') ? color : `#${color}`;
-      let last = null;
-      coords.forEach((c, i) => {
-        if (i === 0 || i === coords.length - 1 || haversine(last, c) >= thinM) {
-          line.pts.push(pt(c, false));
-          last = c;
-        }
-      });
+      line.pts = simplify(c2, exactTolM).map((c) => pt(c, false));
+      raw.set(line.id, c2);
     }
   }
   plan.active = plan.lines[0]?.id ?? null;
-  return plan;
+  return { plan, raw };
+}
+
+export const planFromGeoJSON = (fc, opts) => importGeoJSON(fc, opts).plan;
+
+/**
+ * Control points for an existing line (e.g. drawn in CalTopo) that reproduce it with as few
+ * points as possible: wherever the line runs along the trail network, one trail-following leg
+ * per stretch the router reproduces within `tolM`; elsewhere off-trail points simplified to
+ * `exactTolM`. Greedy: from each point, the furthest point (up to `maxStepM` ahead) whose
+ * routed path stays within `tolM` of the line and isn't much longer than it.
+ * @param coords [lon, lat] of the original line
+ * @param g      buildGraph() of the trails around it
+ * @returns [{c, snap}] control points
+ */
+export function fitLine(coords, g, { tolM = 25, exactTolM = 5, maxStepM = 5000 } = {}) {
+  const s = densify(coords.map((c) => [c[0], c[1]]), DENSIFY_M);
+  const n = s.length;
+  const d = cumulativeDistance(s);
+  const P = s.map(g.proj.fwd);
+  const snaps = new Array(n);
+  const snapAt = (i) => (snaps[i] === undefined ? (snaps[i] = snapToGraph(g, s[i])) : snaps[i]);
+  const near = (i) => !!snapAt(i) && snapAt(i).dist <= tolM;
+  const fits = (i, j) => {
+    if (!near(j)) return false;
+    const r = route(g, snapAt(i), snapAt(j));
+    if (!r || r.length > (d[j] - d[i]) * 1.15 + 2 * tolM) return false;
+    const R = r.coords.map(g.proj.fwd);
+    for (let k = i; k <= j; k++) {
+      let ok = false;
+      for (let m = 1; m < R.length && !ok; m++) ok = projectOnSegment(P[k], R[m - 1], R[m]).d2 <= tolM * tolM;
+      if (!ok && R.length === 1) ok = (P[k][0] - R[0][0]) ** 2 + (P[k][1] - R[0][1]) ** 2 <= tolM * tolM;
+      if (!ok) return false;
+    }
+    return true;
+  };
+  const indexAt = (dist) => {
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (d[m] < dist) lo = m + 1;
+      else hi = m;
+    }
+    return lo;
+  };
+  const out = [pt(s[0], false)];
+  let offFrom = null; // start index of the current off-trail stretch
+  const flushOff = (end) => {
+    if (offFrom == null) return;
+    for (const c of simplify(s.slice(offFrom, end + 1), exactTolM).slice(1)) out.push(pt(c, false));
+    offFrom = null;
+  };
+  let i = 0;
+  while (i < n - 1) {
+    let best = -1;
+    if (near(i)) {
+      let bad = -1;
+      for (let L = 100; ; L *= 2) {
+        const j = indexAt(d[i] + Math.min(L, maxStepM));
+        if (j <= i) break;
+        if (fits(i, j)) {
+          best = j;
+          if (j === n - 1 || L >= maxStepM) break;
+        } else {
+          bad = j;
+          break;
+        }
+      }
+      if (best < 0 && bad > i + 1) {
+        // Shorter than 100 m: still worth a trail leg if it fits (e.g. the last bit of a line).
+        for (let j = bad - 1; j > i + 1 && best < 0; j = Math.floor((i + j) / 2)) if (fits(i, j)) best = j;
+      } else if (best >= 0 && bad > best + 1) {
+        let lo = best;
+        let hi = bad;
+        while (hi - lo > 1) {
+          const m = (lo + hi) >> 1;
+          if (fits(i, m)) lo = m;
+          else hi = m;
+        }
+        best = lo;
+      }
+    }
+    if (best > i) {
+      flushOff(i);
+      out[out.length - 1] = pt(snapAt(i).coord, out[out.length - 1].snap); // start the leg on the trail
+      out.push(pt(snapAt(best).coord, true));
+      i = best;
+    } else {
+      if (offFrom == null) offFrom = i;
+      i++;
+    }
+  }
+  flushOff(n - 1);
+  return out;
 }
 
 /** Snapshot-based undo/redo. States are stored as JSON strings. */
