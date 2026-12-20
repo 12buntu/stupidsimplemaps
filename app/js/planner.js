@@ -24,6 +24,7 @@ import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, r
 import * as P from './plan-core.js';
 import { h, esc } from './ui.js';
 import { openPrintDialog } from './plan-print.js';
+import { parseQuery, geocode, recoverPlus, GEOCODER_ATTRIBUTION } from './plan-search.js';
 
 const PROTOMAPS_ATTRIBUTION =
   '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
@@ -244,6 +245,7 @@ export async function openPlanner(root) {
             <li>Drag a point to move it. Click on a line to insert a point there.</li>
             <li>Right-click a point, or select it and press <b>Delete</b> (or the Delete button on the map), to remove it.</li>
             <li><b>Ctrl+Z</b> undo, <b>Ctrl+Shift+Z</b> redo, <b>W</b> waypoints, <b>R</b> route points, <b>Esc</b> deselect.</li>
+            <li>The search box on the map finds a place by name (needs a connection), coordinates (decimal, degrees-minutes-seconds, UTM, MGRS, plus codes) or a Google Maps, OpenStreetMap, Apple Maps, CalTopo or Bing link. Plain number pairs are read latitude first; the other order is listed too.</li>
             <li>Your draft is kept in this browser until you start over.</li>
           </ul>
         </details>
@@ -314,7 +316,7 @@ export async function openPlanner(root) {
     boxZoom: false, // Shift+click places an off-trail point instead
   });
   useDots(map);
-  map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-left');
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right');
   const scale = new maplibregl.ScaleControl({ unit: prefs.units });
   map.addControl(scale, 'bottom-left');
   const zoomHint = h('<div class="zoom-hint">Zoom in to see trails, then tap to start a route</div>');
@@ -601,8 +603,8 @@ export async function openPlanner(root) {
     return null;
   }
 
-  function addWaypoint(c) {
-    const w = { id: P.newId('w'), name: '', c };
+  function addWaypoint(c, name = '') {
+    const w = { id: P.newId('w'), name, c };
     commit(() => plan.points.push(w));
     sel = { kind: 'wpt', id: w.id };
     renderLists();
@@ -757,6 +759,186 @@ export async function openPlanner(root) {
     mode = m;
     shell.querySelector(`[name=mode][value=${m}]`).checked = true;
   }
+
+  // ---- place search ----------------------------------------------------------------------------
+  // One box: coordinates and map links are read here (offline); anything else is a place name
+  // sent to the geocoder on Enter only (its policy forbids search-as-you-type).
+  const search = h(`
+    <div class="plan-search" role="search">
+      <form><input type="search" name="q" placeholder="Search a place, coordinates or map link" aria-label="Search a place, coordinates or map link" autocomplete="off" spellcheck="false" enterkeyhint="search"></form>
+      <div class="search-out hidden"><p class="search-msg hidden"></p><ul class="search-results" role="listbox"></ul><p class="search-attr muted hidden"></p></div>
+    </div>`);
+  $('#planmap').append(search);
+  const sInput = search.querySelector('input');
+  const sOut = search.querySelector('.search-out');
+  const sMsg = search.querySelector('.search-msg');
+  const sList = search.querySelector('.search-results');
+  const sAttr = search.querySelector('.search-attr');
+  sAttr.innerHTML = GEOCODER_ATTRIBUTION;
+  let hits = [];
+  let hiIdx = -1;
+  let searchSeq = 0;
+  let pin = null;
+
+  function showResults({ list = [], msg = '', attr = false } = {}) {
+    hits = list;
+    hiIdx = list.length ? 0 : -1;
+    sMsg.textContent = msg;
+    sMsg.classList.toggle('hidden', !msg);
+    sAttr.classList.toggle('hidden', !attr || !list.length);
+    sList.innerHTML = '';
+    list.forEach((r, i) => {
+      const li = h(`<li role="option"><button type="button"><span class="lbl"></span><span class="muted note"></span></button></li>`);
+      li.querySelector('.lbl').textContent = r.label;
+      li.querySelector('.note').textContent = r.note || '';
+      li.querySelector('button').onclick = () => choose(i, true);
+      sList.append(li);
+    });
+    sOut.classList.toggle('hidden', !msg && !list.length);
+    markHi();
+  }
+  const markHi = () => [...sList.children].forEach((li, i) => li.setAttribute('aria-selected', String(i === hiIdx)));
+  function clearPin() {
+    pin?.remove();
+    pin = null;
+  }
+  function clearSearch() {
+    searchSeq++;
+    showResults();
+    clearPin();
+  }
+
+  /** Show a result: move the map there and put a pin with what to do at that spot. */
+  function choose(i, collapse = false) {
+    const r = hits[i];
+    if (!r) return;
+    hiIdx = i;
+    markHi();
+    clearPin();
+    if (sel) {
+      sel = null;
+      renderLists();
+      renderMap();
+    }
+    if (collapse || narrow.matches) sOut.classList.add('hidden'); // small maps: tap the box to see the list again
+    // Keep the pin and its card clear of the search box and its results.
+    const top = search.offsetTop + search.offsetHeight + 150;
+    if (r.bbox && (r.bbox[2] - r.bbox[0] > 0.002 || r.bbox[3] - r.bbox[1] > 0.002)) map.fitBounds([[r.bbox[0], r.bbox[1]], [r.bbox[2], r.bbox[3]]], { padding: { top, bottom: 40, left: 40, right: 40 }, maxZoom: 15, duration: 800 });
+    else map.flyTo({ center: r.c, zoom: r.zoom ?? Math.max(map.getZoom(), 14), offset: [0, Math.max(0, top - map.getContainer().clientHeight / 2 + 40)], duration: 800 });
+    const al = P.activeLine(plan);
+    const card = h(`
+      <div class="pin-card">
+        <b class="pin-name"></b>
+        <span class="muted pin-coords"></span>
+        <p class="muted pin-warn hidden"></p>
+        <div class="row">
+          <button class="btn small" data-a="start">Start route here</button>
+          ${al?.pts.length ? '<button class="btn small" data-a="extend"></button>' : ''}
+          <button class="btn small" data-a="wpt">Add waypoint</button>
+        </div>
+      </div>`);
+    card.querySelector('.pin-name').textContent = r.name || r.label;
+    card.querySelector('.pin-coords').textContent = r.name ? `${r.c[1].toFixed(5)}, ${r.c[0].toFixed(5)}` : r.note || '';
+    if (al?.pts.length) card.querySelector('[data-a=extend]').textContent = `Add to ${al.name || 'line'}`;
+    // Primary action follows the click mode, like a click on the map would.
+    card.querySelector(mode === 'waypoint' ? '[data-a=wpt]' : al?.pts.length ? '[data-a=extend]' : '[data-a=start]').classList.add('primary');
+    if (region?.bbox && !inside(region.bbox, r.c)) {
+      const w = card.querySelector('.pin-warn');
+      w.textContent = 'Outside the basemap region: terrain only here, and lines can’t follow trails.';
+      w.classList.remove('hidden');
+    }
+    const c = r.c.slice(0, 2);
+    card.querySelector('[data-a=start]').onclick = () => {
+      commit(() => {
+        let line = P.activeLine(plan);
+        if (!line || line.pts.length) line = P.addLine(plan);
+        line.pts.push(P.pt(c, snapOn()));
+        sel = { kind: 'pt', i: 0 };
+      });
+      clearSearch();
+      sInput.value = '';
+    };
+    card.querySelector('[data-a=extend]')?.addEventListener('click', () => {
+      commit(() => {
+        const line = P.activeLine(plan);
+        line.pts.push(P.pt(c, snapOn()));
+        sel = { kind: 'pt', i: line.pts.length - 1 };
+      });
+      clearSearch();
+      sInput.value = '';
+    });
+    card.querySelector('[data-a=wpt]').onclick = () => {
+      clearSearch();
+      sInput.value = '';
+      addWaypoint(c, (r.name || '').slice(0, 60));
+    };
+    const popup = new maplibregl.Popup({ closeOnClick: false, focusAfterOpen: false, offset: 38, maxWidth: '300px', className: 'search-pop' }).setDOMContent(card);
+    popup.on('close', () => {
+      if (pin?.getPopup() === popup) clearPin();
+    });
+    pin = new maplibregl.Marker({ color: C.ember }).setLngLat(c).setPopup(popup).addTo(map);
+    pin.togglePopup();
+  }
+
+  async function runSearch() {
+    const seq = ++searchSeq;
+    const ctr = map.getCenter();
+    const r = parseQuery(sInput.value, { center: [ctr.lng, ctr.lat] });
+    if (r.kind === 'empty') return clearSearch();
+    if (r.kind === 'error') return showResults({ msg: r.message });
+    if (r.kind === 'hits') {
+      showResults({ list: r.hits, msg: r.hits.length > 1 ? 'Coordinates can be read two ways. The first is the usual order.' : '' });
+      return choose(0, r.hits.length === 1);
+    }
+    const url = appSettings().geocoderUrl;
+    if (!url) return showResults({ msg: 'Place-name search is turned off. Coordinates and map links still work.' });
+    if (navigator.onLine === false) return showResults({ msg: 'Place-name search needs an internet connection. Coordinates and map links work offline.' });
+    showResults({ msg: 'Searching…' });
+    const b = map.getBounds();
+    try {
+      let list = await geocode(r.q, { url, viewbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], lang: navigator.language || '' });
+      if (seq !== searchSeq) return;
+      if (r.plus) list = list.length ? [{ ...recoverPlus(r.plus, list[0].c), note: `near ${list[0].name || r.q}` }] : [];
+      if (!list.length) return showResults({ msg: `No places found for “${r.q}”.` });
+      showResults({ list, attr: !r.plus });
+      choose(0, list.length === 1);
+    } catch (e) {
+      if (seq !== searchSeq) return;
+      showResults({ msg: e instanceof TypeError ? 'Place-name search needs an internet connection. Coordinates and map links work offline.' : e.message });
+    }
+  }
+  let lastQuery = null;
+  search.querySelector('form').onsubmit = (e) => {
+    e.preventDefault();
+    if (sInput.value === lastQuery && hits.length) return; // already showing these results
+    lastQuery = sInput.value;
+    runSearch();
+  };
+  sInput.addEventListener('keydown', (e) => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length > 1) {
+      e.preventDefault();
+      choose((hiIdx + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      sInput.value = '';
+      lastQuery = null;
+      clearSearch();
+      sInput.blur();
+    }
+  });
+  // Results fold away while you work on the map, and come back when the box is focused.
+  const fold = () => sOut.classList.add('hidden');
+  map.on('mousedown', fold);
+  map.on('touchstart', fold);
+  const unfold = () => sOut.classList.toggle('hidden', !hits.length && sMsg.classList.contains('hidden'));
+  sInput.addEventListener('focus', unfold);
+  sInput.addEventListener('click', unfold);
+  sInput.addEventListener('input', () => {
+    if (!sInput.value.trim()) {
+      lastQuery = null;
+      clearSearch();
+    }
+  });
 
   // ---- side panel input ----------------------------------------------------------------------
   shell.querySelectorAll('[name=mode]').forEach((r) => (r.onchange = () => setMode(r.value)));
