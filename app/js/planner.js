@@ -18,6 +18,7 @@ import { TRAILS_LAYER } from './network.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
 import { drawProfile } from './chart.js';
 import { personalDefaults } from './settings.js';
+import { readTripFile, TRIP_FILE_ACCEPT } from './formats.js';
 import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, recipeToGeoJSON, SHARE_ROUTE, LONG_LINK, DESC_MAX } from './share.js';
 import * as P from './plan-core.js';
 import { h, esc } from './ui.js';
@@ -215,7 +216,7 @@ export async function openPlanner(root) {
             <span class="muted">Fit to trails: a few points, legs follow the trails wherever your line does. Exact shape: off-trail points every few metres.</span>
           </div>
           <div class="row">
-            <label class="btn small file">GeoJSON file…<input type="file" accept=".json,.geojson,application/geo+json,application/json" hidden></label>
+            <label class="btn small file">Open file…<input type="file" accept="${TRIP_FILE_ACCEPT}" hidden></label>
             <button class="btn small" data-x="clear">Start over</button>
           </div>
           <form class="paste"><input name="paste" type="text" placeholder="…or paste a trip link and press Enter" autocomplete="off"></form>
@@ -999,7 +1000,7 @@ export async function openPlanner(root) {
     ev.target.value = '';
     if (!file) return;
     try {
-      await openGeoJSON(JSON.parse(await file.text()));
+      await openGeoJSON(await readTripFile(file));
     } catch (e) {
       openError(`Couldn't open ${file.name}: ${e.message}`);
     }

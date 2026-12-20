@@ -3,6 +3,7 @@
 import { maplibregl } from './maplibre-setup.js';
 import { C, useDots } from './theme.js';
 import { normalizeGeoJSON, summarize } from './geojson.js';
+import { readTripFile, TRIP_FILE_EXT } from './formats.js';
 import { bboxOf, padBbox, tileCount } from './geo.js';
 import { appSettings, resolveRegion, TRAILS_ATTRIBUTION } from './sources.js';
 import { buildStyle } from './style.js';
@@ -51,8 +52,8 @@ export async function openImporter(root, shared = null) {
       </div>` : ''}
       <section class="step1${shared ? ' hidden' : ''}">
         <label class="file-drop">
-          <input type="file" accept=".json,.geojson,application/geo+json,application/json">
-          <b>Choose a GeoJSON file</b>
+          <input type="file">
+          <b>Choose a GeoJSON, GPX or KML file</b>
           <span>In CalTopo: Export › GeoJSON. Lines become routable trails; markers become waypoints.</span>
         </label>
         <a class="plan-link" href="plan/"><b>Or plan a route on the map</b><span>Tap points and the line follows trails, with elevation profile and times. Then save it here or send it to your phone.</span></a>
@@ -156,7 +157,7 @@ export async function openImporter(root, shared = null) {
     const err = $('.step1 .error');
     let raw;
     try {
-      raw = JSON.parse(await file.text());
+      raw = await readTripFile(file);
       normalizeGeoJSON(raw); // throws early on files that aren't GeoJSON
     } catch (e) {
       err.textContent = `Couldn't read that file: ${e.message}`;
@@ -164,7 +165,7 @@ export async function openImporter(root, shared = null) {
       return;
     }
     try {
-      await load(raw, file.name.replace(/\.(geo)?json$/i, '').replace(/[_-]+/g, ' '));
+      await load(raw, file.name.replace(TRIP_FILE_EXT, '').replace(/[_-]+/g, ' '));
       err.classList.add('hidden');
     } catch (e) {
       err.textContent = `Couldn't read that file: ${e.message}`;
