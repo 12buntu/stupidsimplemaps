@@ -21,6 +21,7 @@ import { personalDefaults } from './settings.js';
 import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, recipeToGeoJSON, SHARE_ROUTE, LONG_LINK, DESC_MAX } from './share.js';
 import * as P from './plan-core.js';
 import { h, esc } from './ui.js';
+import { openPrintDialog } from './plan-print.js';
 
 const PROTOMAPS_ATTRIBUTION =
   '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
@@ -170,6 +171,12 @@ export async function openPlanner(root) {
             <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open" target="_blank" rel="noopener">Open in app ›</a></div>
           </div>
           <p class="muted small">Send the link to your phone (Messages, email, AirDrop) and open it. Safari shows the trip: tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
+        </section>
+
+        <section>
+          <h3>Print</h3>
+          <button class="btn" data-x="print">PDF map…</button>
+          <p class="muted small">Map pages at a true scale with a scale bar, and optionally elevation profiles with your waypoints.</p>
         </section>
 
         <section>
@@ -822,6 +829,16 @@ export async function openPlanner(root) {
       $('.link-info').textContent = `${link.length.toLocaleString()} characters.${link.length > LONG_LINK ? ' Long links can get cut off by some messaging apps: send the GeoJSON file if it doesn’t open.' : ''}`;
     } catch (e) {
       exportError(e);
+    }
+  };
+  $('[data-x=print]').onclick = async () => {
+    const btn = $('[data-x=print]');
+    btn.disabled = true;
+    try {
+      const features = await exportable().then((x) => x.features, () => []);
+      openPrintDialog({ map, features, name: plan.name.trim() || 'Planned trip', prefs });
+    } finally {
+      btn.disabled = false;
     }
   };
   $('[data-x=copy]').onclick = async () => {
