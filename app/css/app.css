@@ -223,3 +223,14 @@ textarea:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 .plan-link span { color: var(--muted); font-size: 14px; }
 .update-ready { position: fixed; left: 50%; top: var(--blur-clear); transform: translateX(-50%); z-index: 50; max-width: 90vw;
   background: var(--forest); color: var(--parchment); padding: 10px 14px; border: 0; border-radius: var(--r); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+
+/* Computers: contour texture (Arches National Park, SRTM, 50 m interval) behind pages, with the page itself as a floating
+   card so text stays readable. Phones and tablets keep the plain page; the map screen has its own background. */
+@media (min-width: 720px) {
+  html:not(.touch):not(.on-map) body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background: url('../img/topo-arches.svg') center / cover no-repeat; opacity: .28; }
+  html:not(.touch):not(.on-map) body { isolation: isolate; }
+  html:not(.touch):not(.on-map) #app { height: auto; min-height: 100%; padding: 32px 24px; }
+  html:not(.touch):not(.on-map) .page { background: var(--ground); border: 1px solid var(--line); border-radius: calc(var(--r) * 1.4);
+    box-shadow: 0 6px 24px rgba(86, 59, 41, .18); padding: 20px 28px 28px; }
+}
