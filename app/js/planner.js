@@ -11,7 +11,7 @@ import { isPMTilesUrl } from './extract.js';
 import { buildStyle, contourOptions } from './style.js';
 import { C, useDots } from './theme.js';
 import { DemSampler } from './dem.js';
-import { tilesInBbox, bboxOf, densify, padBbox, cumulativeDistance } from './geo.js';
+import { tilesInBbox, tileCount, bboxOf, densify, padBbox, cumulativeDistance } from './geo.js';
 import { buildGraph } from './graph.js';
 import { tileLines, joinPieces } from './mvt.js';
 import { TRAILS_LAYER } from './network.js';
@@ -105,8 +105,9 @@ class LineTiles {
   /** Lines in bbox, or null when the area is too big to load. */
   async linesIn(bbox, prefix) {
     const z = await this.maxZoom();
+    // Count before listing: a stray far-away point would otherwise list millions of tiles.
+    if (tileCount(bbox, z, z) > MAX_TRAIL_TILES) return null;
     const list = [...tilesInBbox(bbox, z, z)];
-    if (list.length > MAX_TRAIL_TILES) return null;
     const pieces = (await Promise.all(list.map(({ x, y }) => this.tile(z, x, y)))).flat();
     return joinPieces(pieces).map((p, i) => ({ id: `${prefix}${p.id ?? 'x'}-${i}`, coords: p.coords }));
   }

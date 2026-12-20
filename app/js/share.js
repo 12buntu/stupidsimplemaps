@@ -32,6 +32,14 @@ const DEFAULT_WIDTH = 3;
 export const DESC_MAX = 140;
 // Links longer than this may be cut off by some messaging and mail apps.
 export const LONG_LINK = 8000;
+// Limits for decoding a link from someone else: generous for any real trip (a week-long trip
+// is ~10 KB of link and ~100 KB of JSON), small enough that a hostile or broken link can't
+// exhaust memory or point the import at half the planet.
+const MAX_PAYLOAD_CHARS = 1_000_000;
+const MAX_INFLATED_BYTES = 4 * 1024 * 1024;
+const MAX_FEATURES = 5000;
+const MAX_POINTS = 500_000;
+export const MAX_REGION_DEG = 2;
 
 // ---- encoded polylines (https://developers.google.com/maps/documentation/utilities/polylinealgorithm)
 
@@ -58,8 +66,8 @@ export function encodePolyline(coords, precision = PRECISION) {
   return out;
 }
 
-/** Returns [lon, lat] positions. */
-export function decodePolyline(str, precision = PRECISION) {
+/** Returns [lon, lat] positions. Throws on malformed strings, positions off the globe, or more than maxPoints. */
+export function decodePolyline(str, precision = PRECISION, maxPoints = MAX_POINTS) {
   if (typeof str !== 'string') throw new Error('bad geometry');
   const out = [];
   let i = 0;
@@ -81,7 +89,10 @@ export function decodePolyline(str, precision = PRECISION) {
   while (i < str.length) {
     lat += num();
     lon += num();
-    out.push([lon / precision, lat / precision]);
+    const p = [lon / precision, lat / precision];
+    if (Math.abs(p[0]) > 180 || Math.abs(p[1]) > 90) throw new Error('bad geometry');
+    if (out.length >= maxPoints) throw new Error('too many points');
+    out.push(p);
   }
   return out;
 }
@@ -179,19 +190,26 @@ const styleProps = (kind, props = {}) => {
 
 /** Plain GeoJSON (simplestyle properties + "ssm" settings) from a recipe. */
 export function recipeToGeoJSON(r) {
+  if (r.f.length > MAX_FEATURES) throw new Error('This trip link has too many features to open.');
   const features = [];
+  let budget = MAX_POINTS;
+  const decode = (str) => {
+    const c = decodePolyline(str, PRECISION, budget);
+    budget -= c.length;
+    return c;
+  };
   for (const item of r.f) {
     if (!Array.isArray(item)) throw new Error('bad feature');
     const [k, geom, props] = item;
     if (k === 'l') {
-      const c = decodePolyline(geom);
+      const c = decode(geom);
       if (c.length >= 2) features.push({ type: 'Feature', properties: styleProps('line', props), geometry: { type: 'LineString', coordinates: c } });
     } else if (k === 'p') {
-      const c = decodePolyline(geom);
+      const c = decode(geom);
       if (c.length === 1) features.push({ type: 'Feature', properties: styleProps('point', props), geometry: { type: 'Point', coordinates: c[0] } });
     } else if (k === 'a') {
       if (!Array.isArray(geom)) throw new Error('bad area');
-      features.push({ type: 'Feature', properties: styleProps('area', props), geometry: { type: 'Polygon', coordinates: geom.map((s) => decodePolyline(s)) } });
+      features.push({ type: 'Feature', properties: styleProps('area', props), geometry: { type: 'Polygon', coordinates: geom.map((s) => decode(s)) } });
     }
   }
   return {
@@ -228,8 +246,11 @@ export function readShareSettings(fc) {
     r[0] >= -180 && r[2] <= 180 && r[1] >= -85.06 && r[3] <= 85.06 && r[0] < r[2] && r[1] < r[3];
   if (!ok) return null;
   const zoom = (z, lo, hi) => (Number.isFinite(z) ? Math.min(hi, Math.max(lo, Math.round(z))) : null);
+  // A region wider than any real trip is dropped (the import then starts from the features'
+  // own extent) rather than pre-filling a huge download.
+  const sane = r[2] - r[0] <= MAX_REGION_DEG && r[3] - r[1] <= MAX_REGION_DEG;
   return {
-    region: r.map(Number),
+    region: sane ? r.map(Number) : null,
     basemapZoom: zoom(s.basemapZoom, 12, 15),
     terrainZoom: zoom(s.terrainZoom, 10, 13),
     trails: !!s.trails,
@@ -251,6 +272,27 @@ const fromB64url = (s) => {
 };
 const pipe = async (u8, stream) => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(stream)).arrayBuffer());
 
+/** Inflate, giving up as soon as the output passes maxBytes (a tiny link can inflate to gigabytes). */
+async function inflateCapped(u8, maxBytes) {
+  const reader = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      reader.cancel().catch(() => {});
+      throw new Error('too big');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) out.set(c, at), (at += c.byteLength);
+  return out;
+}
+
 export async function encodeRecipe(recipe) {
   const json = new TextEncoder().encode(JSON.stringify(recipe));
   return `${VERSION}.${toB64url(await pipe(json, new CompressionStream('deflate-raw')))}`;
@@ -260,9 +302,10 @@ export async function decodeRecipe(payload) {
   const m = /^(\d+)\.([A-Za-z0-9_-]+)$/.exec(payload || '');
   if (!m) throw new Error('This isn’t a trip link, or it was cut off.');
   if (m[1] !== VERSION) throw new Error('This trip link is from a newer version of the app. Reload the app and try again.');
+  if (m[2].length > MAX_PAYLOAD_CHARS) throw new Error('This trip link is too big to open. Ask for the GeoJSON file instead.');
   let recipe;
   try {
-    recipe = JSON.parse(new TextDecoder().decode(await pipe(fromB64url(m[2]), new DecompressionStream('deflate-raw'))));
+    recipe = JSON.parse(new TextDecoder().decode(await inflateCapped(fromB64url(m[2]), MAX_INFLATED_BYTES)));
   } catch {
     throw new Error('This trip link is damaged or was cut off. Ask for the GeoJSON file instead.');
   }

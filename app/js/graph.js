@@ -8,7 +8,7 @@ import {
   projectOnSegment,
   segmentIntersection,
 } from './geo.js';
-import { toblerSeconds } from './timing.js';
+import { toblerSeconds, dz, smoothElevation } from './timing.js';
 
 const CELL_M = 200;
 
@@ -25,6 +25,9 @@ export function buildGraph(lines, opts = {}) {
   const vertexMergeM = opts.vertexMergeM ?? 1;
   lines = lines.filter((l) => l.coords && l.coords.length >= 2);
   if (!lines.length) return emptyGraph();
+  // Smoothed, gap-filled elevations: missing ones must not count as 0 m, and DEM noise
+  // must not make every climb look steeper than it is.
+  lines = lines.map((l) => ({ ...l, coords: smoothElevation(l.coords) }));
 
   let latSum = 0;
   let latN = 0;
@@ -219,7 +222,7 @@ export function snapToGraph(g, lonLat) {
 
 // Cost of walking from coordinate a to b (seconds, Tobler, direction-aware).
 function cost(a, b, len) {
-  return toblerSeconds(len, (b[2] ?? 0) - (a[2] ?? 0));
+  return toblerSeconds(len, dz(a, b));
 }
 
 /**
