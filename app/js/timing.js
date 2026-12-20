@@ -20,16 +20,76 @@ export function toblerSeconds(lenM, dhM) {
   return (lenM / 1000 / toblerKmh(slope)) * 3600;
 }
 
+/** Elevation change from a to b, or 0 when either end has no elevation (never "0 m above sea level"). */
+export function dz(a, b) {
+  return Number.isFinite(a?.[2]) && Number.isFinite(b?.[2]) ? b[2] - a[2] : 0;
+}
+
+/**
+ * Copy of coords with elevations cleaned up for time estimates:
+ *  - gaps (vertices with no elevation, e.g. outside the saved terrain) are filled by linear
+ *    interpolation along the line, and ends take the nearest known value, so they count as flat;
+ *  - DEM noise is smoothed with a weighted moving average over +-halfWindowM metres along the line.
+ * Tobler time grows faster than linearly with slope, so raw noisy slopes on short segments
+ * would make every estimate too long. Returns coords unchanged when nothing has an elevation.
+ */
+export function smoothElevation(coords, halfWindowM = 30) {
+  const n = coords.length;
+  const known = [];
+  for (let i = 0; i < n; i++) if (Number.isFinite(coords[i][2])) known.push(i);
+  if (!known.length) return coords;
+  const d = new Float64Array(n);
+  for (let i = 1; i < n; i++) d[i] = d[i - 1] + haversine(coords[i - 1], coords[i]);
+  const z = new Float64Array(n);
+  let k = -1; // index into `known` of the last known vertex at or before i
+  for (let i = 0; i < n; i++) {
+    while (k + 1 < known.length && known[k + 1] <= i) k++;
+    const a = k >= 0 ? known[k] : -1;
+    const b = k + 1 < known.length ? known[k + 1] : -1;
+    if (a === i || b < 0) z[i] = coords[a][2];
+    else if (a < 0) z[i] = coords[b][2];
+    else {
+      const span = d[b] - d[a];
+      z[i] = coords[a][2] + (coords[b][2] - coords[a][2]) * (span > 0 ? (d[i] - d[a]) / span : 0);
+    }
+  }
+  // Triangular weights (1 at the vertex, 0 at +-halfWindowM): unlike a plain average it also
+  // cancels vertex-to-vertex zigzag noise.
+  const out = new Array(n);
+  let lo = 0;
+  for (let i = 0; i < n; i++) {
+    while (d[lo] <= d[i] - halfWindowM) lo++;
+    let sw = 0;
+    let sz = 0;
+    for (let j = lo; j < n && d[j] < d[i] + halfWindowM; j++) {
+      const w = halfWindowM > 0 ? 1 - Math.abs(d[j] - d[i]) / halfWindowM : 1;
+      sw += w;
+      sz += w * z[j];
+    }
+    out[i] = [coords[i][0], coords[i][1], Math.round((sw > 0 ? sz / sw : z[i]) * 10) / 10];
+  }
+  return out;
+}
+
+/** Cumulative Tobler seconds (pace factor 1) at each vertex, from smoothed elevations. */
+export function toblerCumulative(coords) {
+  const c = smoothElevation(coords);
+  const t = [0];
+  for (let i = 1; i < c.length; i++) t.push(t[i - 1] + toblerSeconds(haversine(c[i - 1], c[i]), dz(c[i - 1], c[i])));
+  return t;
+}
+
 /**
  * Elevation profile of a line with [lon, lat, ele] coordinates.
  * Gain/loss use a hysteresis threshold so DEM noise doesn't inflate the totals.
  */
 export function profile(coords, { thresholdM = 3 } = {}) {
   const dist = [0];
-  const ele = [coords[0]?.[2] ?? null];
+  const eleOf = (c) => (Number.isFinite(c?.[2]) ? c[2] : null);
+  const ele = [eleOf(coords[0])];
   for (let i = 1; i < coords.length; i++) {
     dist.push(dist[i - 1] + haversine(coords[i - 1], coords[i]));
-    ele.push(coords[i][2] ?? null);
+    ele.push(eleOf(coords[i]));
   }
   let gain = 0;
   let loss = 0;
@@ -59,12 +119,8 @@ export function profile(coords, { thresholdM = 3 } = {}) {
 
 /** Tobler time in seconds along coords, divided by a personal pace factor (1 = Tobler, 0.8 = 20% slower). */
 export function toblerTime(coords, paceFactor = 1) {
-  let s = 0;
-  for (let i = 1; i < coords.length; i++) {
-    const len = haversine(coords[i - 1], coords[i]);
-    s += toblerSeconds(len, (coords[i][2] ?? 0) - (coords[i - 1][2] ?? 0));
-  }
-  return s / paceFactor;
+  if (coords.length < 2) return 0;
+  return toblerCumulative(coords).at(-1) / paceFactor;
 }
 
 /**
@@ -78,8 +134,9 @@ export function naismithTime(coords, { flatKmh = 5, climbMPerH = 600, langmuir =
   if (langmuir && p.hasEle) {
     let gentle = 0;
     let steep = 0;
-    for (let i = 1; i < coords.length; i++) {
-      const dh = (coords[i][2] ?? 0) - (coords[i - 1][2] ?? 0);
+    const c = smoothElevation(coords);
+    for (let i = 1; i < c.length; i++) {
+      const dh = dz(c[i - 1], c[i]);
       const len = p.dist[i] - p.dist[i - 1];
       if (dh >= 0 || len <= 0) continue;
       const deg = (Math.atan2(-dh, len) * 180) / Math.PI;

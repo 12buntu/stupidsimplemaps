@@ -2,7 +2,7 @@
 // where waypoints fall along a line, and a minimal PDF writer (one JPEG per page). Pure module.
 
 import { haversine, makeProjector, projectOnSegment } from './geo.js';
-import { toblerSeconds } from './timing.js';
+import { toblerCumulative } from './timing.js';
 
 export const PAPER = { letter: [8.5, 11], a4: [8.27, 11.69] }; // inches, portrait
 export const MARGIN_IN = 0.4; // printers can't reach the edge
@@ -111,12 +111,8 @@ export function marksAlong(coords, points, maxM = 150) {
   const proj = makeProjector(coords[0][1]);
   const xy = coords.map((c) => proj.fwd(c));
   const dist = [0];
-  const time = [0];
-  for (let i = 1; i < coords.length; i++) {
-    const len = haversine(coords[i - 1], coords[i]);
-    dist.push(dist[i - 1] + len);
-    time.push(time[i - 1] + toblerSeconds(len, (coords[i][2] ?? 0) - (coords[i - 1][2] ?? 0)));
-  }
+  const time = toblerCumulative(coords);
+  for (let i = 1; i < coords.length; i++) dist.push(dist[i - 1] + haversine(coords[i - 1], coords[i]));
   const out = [];
   points.forEach((pt, p) => {
     const q = proj.fwd(pt);
