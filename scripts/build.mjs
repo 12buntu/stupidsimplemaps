@@ -82,14 +82,20 @@ for (const font of FONTS)
   }
 
 // Icons: rasterize a simple version of the SVG (no image libraries needed).
-function png(size) {
+// maskable: Android crops icons to its own shape (circle, squircle…), so shrink the mountain into
+// the middle 80% safe zone and let the background fill to the edges.
+function png(size, maskable = false) {
   const px = Buffer.alloc(size * (size * 4 + 1));
   const bg = [0x18, 0x3d, 0x2b]; // forest
   const snow = [0xe6, 0xdc, 0xc3]; // parchment
   const inMountain = (x, y) => {
     // polygon (40,400) (190,170) (260,270) (330,190) (472,400) in a 512 box
-    const X = (x / size) * 512;
-    const Y = (y / size) * 512;
+    let X = (x / size) * 512;
+    let Y = (y / size) * 512;
+    if (maskable) {
+      X = 256 + (X - 256) / 0.7;
+      Y = 285 + (Y - 256) / 0.7;
+    }
     if (Y > 400) return false;
     const pts = [[40, 400], [190, 170], [260, 270], [330, 190], [472, 400]];
     let inside = false;
@@ -132,6 +138,7 @@ function png(size) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(px)), chunk('IEND', Buffer.alloc(0))]);
 }
 for (const s of [180, 192, 512]) await writeFile(path.join(dist, 'icons', `icon-${s}.png`), png(s));
+await writeFile(path.join(dist, 'icons', 'icon-maskable-512.png'), png(512, true));
 
 // Service worker: version = hash of every shipped file; precache everything except sw.js itself.
 const files = (await walk(dist)).filter((f) => !f.endsWith('sw.js')).sort();

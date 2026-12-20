@@ -18,6 +18,7 @@ import { TRAILS_LAYER } from './network.js';
 import { profile, toblerTime, naismithTime, formatDuration, formatDistance, formatElevation } from './timing.js';
 import { drawProfile } from './chart.js';
 import { personalDefaults } from './settings.js';
+import { tagRoot, lockPageZoom } from './platform.js';
 import { readTripFile, TRIP_FILE_ACCEPT } from './formats.js';
 import { tripToRecipe, encodeRecipe, tripToGeoJSON, findPayload, decodeRecipe, recipeToGeoJSON, SHARE_ROUTE, LONG_LINK, DESC_MAX } from './share.js';
 import * as P from './plan-core.js';
@@ -33,6 +34,9 @@ const DEM_ZOOM = 12; // ~30 m, the app's default terrain detail
 const MAX_TRAIL_TILES = 400; // legs longer than ~25 km are drawn straight
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const APP_URL = new URL('../', location.href).href.replace(/index\.html$/, '');
+
+tagRoot();
+lockPageZoom();
 
 // ---- data sources ------------------------------------------------------------------------
 
@@ -197,7 +201,7 @@ export async function openPlanner(root) {
             <p class="muted small link-info"></p>
             <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open">Save on this device ›</a></div>
           </div>
-          <p class="muted small">Send the link to your phone (Messages, email, AirDrop) and open it. Safari shows the trip: tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
+          <p class="muted small">Send the link to your phone (a message, email, AirDrop or Quick Share) and open it. The browser shows the trip: save it there or, on iPhone, tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
         </section>
 
         <section>

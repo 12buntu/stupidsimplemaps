@@ -17,6 +17,7 @@ import { personalDefaults, openSettings } from './settings.js';
 import { h, esc } from './ui.js';
 import { trailLabel, trimNetwork, mergeOverlaps, SOURCE_LABEL } from './network.js';
 import { C, useDots } from './theme.js';
+import { locationHelp } from './platform.js';
 
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -577,7 +578,7 @@ export async function openTrip(root, id) {
     shell.querySelector('[data-act=locate]').classList.add('on');
   }
   function onGpsError(err) {
-    toast(err.code === 1 ? 'Location permission denied. Enable it in Settings › Privacy › Location Services.' : 'Waiting for GPS…');
+    toast(err.code === 1 ? `Location permission denied. ${locationHelp()}` : 'Waiting for GPS…');
   }
   function renderMe() {
     if (!state.me) return;
@@ -611,40 +612,60 @@ export async function openTrip(root, id) {
     else if (!state.me) toast('Finding your location…');
   };
 
-  // ---- compass: permission must come from a tap on iOS -----------------------------------
+  // ---- compass: iOS asks for permission, and only from a tap -----------------------------
+  // iOS gives webkitCompassHeading; Chrome/Edge/Samsung on Android give deviceorientationabsolute
+  // (alpha counter-clockwise from north); Firefox gives deviceorientation with absolute=true.
+  // Both are measured for the device held upright, so add the screen rotation in landscape.
+  // Laptops and desktops have no compass: no event arrives, so say so and turn it back off.
   let compassOn = false;
+  let compassSeen = false;
+  let compassCheck = null;
+  const screenAngle = () => screen.orientation?.angle ?? (typeof window.orientation === 'number' ? window.orientation : 0);
   const onOrientation = (e) => {
     let hd = null;
-    if (typeof e.webkitCompassHeading === 'number') hd = e.webkitCompassHeading;
-    else if (e.absolute && e.alpha != null) hd = (360 - e.alpha) % 360;
+    if (typeof e.webkitCompassHeading === 'number' && e.webkitCompassHeading >= 0) hd = e.webkitCompassHeading;
+    else if (e.absolute && e.alpha != null) hd = 360 - e.alpha;
     if (hd == null) return;
-    state.heading = Math.round(hd);
+    compassSeen = true;
+    state.heading = Math.round((((hd + screenAngle()) % 360) + 360) % 360);
     renderMe();
+  };
+  const stopCompass = () => {
+    compassOn = false;
+    clearTimeout(compassCheck);
+    window.removeEventListener('deviceorientation', onOrientation);
+    window.removeEventListener('deviceorientationabsolute', onOrientation);
+    state.heading = null;
+    renderMe();
+    shell.querySelector('[data-act=compass]').classList.remove('on');
   };
   shell.querySelector('[data-act=compass]').onclick = async (ev) => {
     const btn = ev.currentTarget;
-    if (compassOn) {
-      compassOn = false;
-      window.removeEventListener('deviceorientation', onOrientation);
-      window.removeEventListener('deviceorientationabsolute', onOrientation);
-      state.heading = null;
-      renderMe();
-      btn.classList.remove('on');
-      return;
-    }
+    if (compassOn) return stopCompass();
+    if (typeof DeviceOrientationEvent === 'undefined') return toast('This device has no compass.');
     try {
-      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+        // Safari answers granted/denied; newer Chrome has this too and can answer 'prompt' when
+        // it shows no dialog. Only a clear 'denied' stops here; no readings is caught below.
         const res = await DeviceOrientationEvent.requestPermission();
-        if (res !== 'granted') throw new Error('denied');
+        if (res === 'denied') throw new Error('denied');
       }
-      window.addEventListener('deviceorientation', onOrientation);
-      window.addEventListener('deviceorientationabsolute', onOrientation);
-      compassOn = true;
-      btn.classList.add('on');
-      if (!state.gps) shell.querySelector('[data-act=locate]').click();
     } catch {
-      toast('Compass permission was not granted.');
+      return toast('Compass permission was not granted.');
     }
+    // Android fires both events; listen to the absolute one when it exists so the relative one
+    // (absolute=false, ignored above anyway) costs nothing.
+    window.addEventListener('ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation', onOrientation);
+    compassOn = true;
+    compassSeen = false;
+    btn.classList.add('on');
+    if (!state.gps) shell.querySelector('[data-act=locate]').click();
+    compassCheck = setTimeout(() => {
+      if (compassOn && !compassSeen) {
+        stopCompass();
+        toast('No compass reading from this device.');
+      }
+    }, 3000);
   };
 
   // ---- pacing timer ----------------------------------------------------------------------
@@ -714,6 +735,7 @@ export async function openTrip(root, id) {
     stopGps();
     timer.dispose();
     document.removeEventListener('visibilitychange', onVisibility);
+    clearTimeout(compassCheck);
     window.removeEventListener('deviceorientation', onOrientation);
     window.removeEventListener('deviceorientationabsolute', onOrientation);
     map.remove();

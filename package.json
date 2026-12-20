@@ -2,7 +2,7 @@
   "name": "stupidsimplemaps",
   "version": "0.1.0",
   "private": true,
-  "description": "Offline hiking maps for iPhone: import a CalTopo GeoJSON, save the region on-device, navigate offline.",
+  "description": "Offline hiking maps for phones and desktop browsers: import a CalTopo GeoJSON, save the region on-device, navigate offline.",
   "license": "MPL-2.0",
   "type": "module",
   "scripts": {
