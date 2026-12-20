@@ -7,23 +7,28 @@ const appBase = () => location.href.split('#')[0];
 
 export async function openShareDialog(meta, features) {
   // Built before any button is tapped: iOS only opens the share sheet straight from a tap.
-  const link = await shareLink(meta, features, appBase());
+  // Links need CompressionStream (Safari 16.4+); without it the file still works.
+  const link = await shareLink(meta, features, appBase()).catch((e) => {
+    console.warn('No share link', e);
+    return null;
+  });
   const fileName = `${meta.name.replace(/[^\w .-]+/g, '').trim().replace(/\s+/g, '-') || 'trip'}.geojson`;
   const file = new File([JSON.stringify(tripToGeoJSON(meta, features))], fileName, { type: 'application/geo+json' });
   const canShare = !!navigator.share;
   const canShareFile = !!navigator.canShare?.({ files: [file] });
-  const long = link.length > LONG_LINK;
+  const long = link && link.length > LONG_LINK;
 
   const dlg = h(`
     <dialog class="settings share">
       <form method="dialog">
         <h3>Share “${esc(meta.name)}”</h3>
+        ${link ? `
         <p>The link opens this app with your lines and waypoints. Whoever opens it downloads the same map area themselves. Nothing is uploaded anywhere: the trip is inside the link.</p>
         <p class="muted small">Link: ${link.length.toLocaleString()} characters.${long ? ' <span class="warn">That’s long: some apps may cut it off. If it doesn’t open, send the file instead.</span>' : ''}</p>
         <div class="row">
           ${canShare ? '<button type="button" class="btn primary" data-x="share">Share link…</button>' : ''}
           <button type="button" class="btn${canShare ? '' : ' primary'}" data-x="copy">Copy link</button>
-        </div>
+        </div>` : '<p class="warn">This browser can’t make share links (it needs a newer version). You can still send the trip as a file.</p>'}
         <p class="muted small">Or send a GeoJSON file (${formatBytes(file.size)}, full detail). It opens in CalTopo, QGIS or geojson.io, and in this app under <b>New trip</b>.</p>
         <div class="row"><button type="button" class="btn" data-x="file">${canShareFile ? 'Share GeoJSON file…' : 'Download GeoJSON file'}</button></div>
         <p class="status muted small" role="status"></p>
@@ -36,7 +41,7 @@ export async function openShareDialog(meta, features) {
 
   dlg.querySelector('[data-x=share]')?.addEventListener('click', () =>
     navigator.share({ title: meta.name, url: link }).catch((e) => notCancelled(e) && status(`Couldn’t open the share sheet: ${e.message}`)));
-  dlg.querySelector('[data-x=copy]').onclick = () =>
+  if (link) dlg.querySelector('[data-x=copy]').onclick = () =>
     navigator.clipboard.writeText(link).then(() => status('Link copied.'), (e) => status(`Couldn’t copy: ${e.message}`));
   dlg.querySelector('[data-x=file]').onclick = () => {
     if (canShareFile) {
