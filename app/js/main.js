@@ -2,7 +2,7 @@
 import { listTrips, deleteTrip, sweepIncomplete } from './opfs.js';
 import { h, esc, formatBytes } from './ui.js';
 import { loadConfig } from './sources.js';
-import { tagRoot, lockPageZoom, isStandalone, separateAppStorage, canPromptInstall, promptInstall, onInstallChange, installSteps } from './platform.js';
+import { tagRoot, lockPageZoom, isTouchFirst, isStandalone, separateAppStorage, canPromptInstall, promptInstall, onInstallChange, installSteps } from './platform.js';
 
 tagRoot();
 lockPageZoom();
@@ -36,6 +36,11 @@ async function render() {
   }
 }
 
+// Opening a trip: phones and tablets go to the trip's map (the navigator), with Edit for the planner;
+// computers go to the planner, with Preview for the map.
+const navHref = (id) => `#/trip/${encodeURIComponent(id)}`;
+const planHref = (id) => `plan/#trip=${encodeURIComponent(id)}`;
+
 // Once per launch: storage left behind by saves that were killed (app closed mid-download).
 let swept = null;
 
@@ -55,11 +60,13 @@ async function renderList() {
           <li data-id="${esc(t.id)}">
             ${t.broken
               ? `<div class="broken"><b>${esc(t.name)}</b><span>Did not finish saving</span></div>`
-              : `<a href="#/trip/${encodeURIComponent(t.id)}">
+              : `<a href="${isTouchFirst ? navHref(t.id) : planHref(t.id)}">
               <b>${esc(t.name)}</b>
               <span>${t.counts?.line ?? 0} lines · ${t.counts?.point ?? 0} waypoints · ${formatBytes(t.bytes)} · ${new Date(t.createdAt).toLocaleDateString()}</span>
             </a>`}
-            ${t.broken ? '' : `<a class="btn small" href="plan/#trip=${encodeURIComponent(t.id)}" aria-label="Edit in the trip planner">Edit</a>`}
+            ${t.broken ? '' : isTouchFirst
+              ? `<a class="btn small" href="${planHref(t.id)}" aria-label="Edit in the trip planner">Edit</a>`
+              : `<a class="btn small" href="${navHref(t.id)}" aria-label="Preview the trip as it looks on a phone">Preview</a>`}
             <button class="btn small" data-x="del" aria-label="Delete">Delete</button>
           </li>`).join('')}
       </ul>
