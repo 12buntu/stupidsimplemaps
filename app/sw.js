@@ -23,6 +23,8 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin || req.headers.has('range')) return;
+  // The desktop trip planner (plan/) is online-only and not precached: let the network answer it.
+  if (/\/plan(\/|$)/.test(url.pathname.slice(new URL(self.registration.scope).pathname.length - 1))) return;
   if (req.mode === 'navigate') {
     event.respondWith(caches.match('./index.html', { ignoreSearch: true }).then((r) => r || fetch(req)));
     return;

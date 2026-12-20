@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#183D2B">
+  <title>Trip planner · Stupid Simple Maps</title>
+  <link rel="icon" href="../icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="../css/app.css">
+  <link rel="stylesheet" href="../css/plan.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "maplibre-gl": "../vendor/maplibre-gl.mjs",
+        "pmtiles": "../vendor/pmtiles.mjs",
+        "fflate": "../vendor/fflate.mjs",
+        "maplibre-contour": "../vendor/maplibre-contour.mjs"
+      }
+    }
+  </script>
+  <script type="module">
+    import { openPlanner } from '../js/planner.js';
+    const root = document.getElementById('app');
+    openPlanner(root).catch((e) => {
+      console.error(e);
+      root.innerHTML = '';
+      const p = document.createElement('p');
+      p.className = 'error page';
+      p.textContent = `The planner couldn't start: ${e.message}`;
+      root.append(p);
+    });
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

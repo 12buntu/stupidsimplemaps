@@ -119,3 +119,15 @@ test('file export: plain GeoJSON with simplestyle properties and elevations kept
   assert.ok(!('id' in gj.features[0].properties) && !('kind' in gj.features[0].properties));
   assert.deepEqual(normalizeGeoJSON(gj).features.map((f) => f.properties.name), feats.map((f) => f.properties.name));
 });
+
+test('waypoint notes are capped in links, kept whole in files', async () => {
+  const { DESC_MAX } = await import('../app/js/share.js');
+  const long = 'x'.repeat(500);
+  const fts = normalizeGeoJSON({ type: 'FeatureCollection', features: [
+    { type: 'Feature', properties: { title: 'Spring', description: long }, geometry: { type: 'Point', coordinates: [-81.8, 36.1] } },
+  ] }).features;
+  const r = tripToRecipe(meta(), fts);
+  assert.equal(r.f[0][2].description.length, DESC_MAX);
+  assert.ok(r.f[0][2].description.endsWith('…'));
+  assert.equal(tripToGeoJSON(meta(), fts).features[0].properties.description.length, 500);
+});
