@@ -192,3 +192,7 @@ dialog.share p { margin: 8px 0; }
 .sheet form.pin label { display: block; margin: 8px 0; font-weight: 600; font-size: 14px; }
 textarea { resize: vertical; line-height: 1.35; }
 textarea:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+/* New trip: second choice under the file picker, opens the planner */
+.plan-link { display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; margin-top: 12px; padding: 18px 16px;
+  border: 1.5px solid var(--line); border-radius: var(--r); background: var(--card); color: var(--fg); text-decoration: none; }
+.plan-link span { color: var(--muted); font-size: 14px; }

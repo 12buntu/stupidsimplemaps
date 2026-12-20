@@ -71,7 +71,7 @@ async function renderList() {
         <p class="error hidden"></p>
         <div class="row end"><button class="btn primary">Open</button></div>
       </form>
-      ${ios ? '' : '<p class="small"><a href="plan/">Trip planner</a> <span class="muted">· draw a route along trails on a computer, then send it here</span></p>'}
+      <p class="small"><a href="plan/">Trip planner</a> <span class="muted">· draw a route along trails, then save it here or send it to a phone</span></p>
       <p class="muted small">${est ? `Using ${formatBytes(est.usage)} of ${formatBytes(est.quota)} available.` : ''} ${persisted ? 'Storage is persistent.' : 'Storage may be cleared by the system if space runs low.'}</p>
     </div>`);
   page.querySelectorAll('[data-x=del]').forEach((btn) => {

@@ -58,10 +58,17 @@ function terrainSampler(url) {
   return new DemSampler(archive, DEM_ZOOM);
 }
 
-/** Trail lines read straight from the hosted trail PMTiles, a tile at a time, cached. */
-class TrailSource {
-  constructor(url, sampler) {
+// Roads the planner may follow (from the basemap's "roads" layer): no motorways; tracks and
+// paths come from the trail layer already.
+const ROAD_KINDS = new Set(['major_road', 'minor_road']);
+const isWalkableRoad = (p) => ROAD_KINDS.has(p.kind) && p.kind_detail !== 'track';
+
+/** Lines of one layer of a hosted PMTiles, read a tile at a time (at z14 or less), cached, with elevations. */
+class LineTiles {
+  constructor(url, layer, sampler, keep = () => true) {
     this.archive = new PMTiles(url);
+    this.layer = layer;
+    this.keep = keep;
     this.sampler = sampler;
     this.tiles = new Map();
     this.zoom = null;
@@ -75,7 +82,7 @@ class TrailSource {
     if (!this.tiles.has(k)) {
       this.tiles.set(k, this.archive.getZxy(z, x, y)
         .then(async (r) => {
-          const pieces = r ? tileLines(new Uint8Array(r.data), TRAILS_LAYER, z, x, y) : [];
+          const pieces = r ? tileLines(new Uint8Array(r.data), this.layer, z, x, y).filter((p) => this.keep(p.props)) : [];
           // Elevations once per tile; the coordinates are shared by every network built from it.
           for (const p of pieces) for (const c of p.coords) if (c.length < 3) {
             const e = await this.sampler.elevation(c[0], c[1]);
@@ -90,13 +97,25 @@ class TrailSource {
     }
     return this.tiles.get(k);
   }
-  /** Trail lines in bbox, or null when the area is too big to load. */
-  async linesIn(bbox) {
+  /** Lines in bbox, or null when the area is too big to load. */
+  async linesIn(bbox, prefix) {
     const z = await this.maxZoom();
     const list = [...tilesInBbox(bbox, z, z)];
     if (list.length > MAX_TRAIL_TILES) return null;
     const pieces = (await Promise.all(list.map(({ x, y }) => this.tile(z, x, y)))).flat();
-    return joinPieces(pieces).map((p, i) => ({ id: `t${p.id ?? 'x'}-${i}`, coords: p.coords }));
+    return joinPieces(pieces).map((p, i) => ({ id: `${prefix}${p.id ?? 'x'}-${i}`, coords: p.coords }));
+  }
+}
+
+/** The network legs can follow: trails, plus walkable roads from the basemap when asked. */
+class TrailSource {
+  constructor(trailsUrl, basemapUrl, sampler) {
+    this.trails = new LineTiles(trailsUrl, TRAILS_LAYER, sampler);
+    this.roads = basemapUrl ? new LineTiles(basemapUrl, 'roads', sampler, isWalkableRoad) : null;
+  }
+  async linesIn(bbox, withRoads = false) {
+    const [t, r] = await Promise.all([this.trails.linesIn(bbox, 't'), withRoads && this.roads ? this.roads.linesIn(bbox, 'r') : []]);
+    return t && r ? [...t, ...r] : null;
   }
 }
 
@@ -105,7 +124,8 @@ class TrailSource {
 export async function openPlanner(root) {
   await loadConfig();
   const settings = appSettings();
-  const prefs = { ...personalDefaults(), margin: 1.5, basemapZoom: 14, terrainZoom: 12, trails: true, snap: true, ...readJSON(PREFS_KEY) };
+  const prefs = { ...personalDefaults(), margin: 1.5, basemapZoom: 14, terrainZoom: 12, trails: true, ...readJSON(PREFS_KEY) };
+  prefs.follow ??= prefs.snap === false ? 'off' : 'trails';
   const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 
   let plan = draftOrEmpty();
@@ -121,15 +141,21 @@ export async function openPlanner(root) {
         <header><a class="btn small" href="${esc(APP_URL)}">‹ App</a><h2>Trip planner</h2></header>
         <p class="status hint hidden"></p>
         <label>Trip name <input name="tripName" type="text" maxlength="60" placeholder="Trip"></label>
-        <div class="seg" role="radiogroup" aria-label="Click adds">
-          <label><input type="radio" name="mode" value="route" checked><span>Route points</span></label>
-          <label><input type="radio" name="mode" value="waypoint"><span>Waypoints</span></label>
-        </div>
-        <label class="check"><input name="snap" type="checkbox"> Follow trails <span class="muted small">(hold Shift for the opposite)</span></label>
-        <div class="row">
-          <button class="btn small" data-x="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
-          <button class="btn small" data-x="redo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
-          <button class="btn small" data-x="reverse" title="Reverse the selected line">⇄ Reverse</button>
+        <div class="tools">
+          <div class="seg" role="radiogroup" aria-label="Tapping the map adds">
+            <label><input type="radio" name="mode" value="route" checked><span>Route points</span></label>
+            <label><input type="radio" name="mode" value="waypoint"><span>Waypoints</span></label>
+          </div>
+          <div class="seg follow" role="radiogroup" aria-label="New legs follow" title="Shift+click goes the other way: straight, or following">
+            <label><input type="radio" name="follow" value="trails"><span>Trails</span></label>
+            <label><input type="radio" name="follow" value="roads"><span>Trails + roads</span></label>
+            <label><input type="radio" name="follow" value="off"><span>Straight</span></label>
+          </div>
+          <div class="row">
+            <button class="btn small" data-x="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶<span class="lbl"> Undo</span></button>
+            <button class="btn small" data-x="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷<span class="lbl"> Redo</span></button>
+            <button class="btn small" data-x="reverse" title="Reverse the selected line" aria-label="Reverse line">⇄<span class="lbl"> Reverse</span></button>
+          </div>
         </div>
 
         <section>
@@ -168,7 +194,7 @@ export async function openPlanner(root) {
           <div class="link-out hidden">
             <input name="link" type="text" readonly>
             <p class="muted small link-info"></p>
-            <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open" target="_blank" rel="noopener">Open in app ›</a></div>
+            <div class="row"><button class="btn small" data-x="copy">Copy link</button><a class="btn small" data-x="open">Save on this device ›</a></div>
           </div>
           <p class="muted small">Send the link to your phone (Messages, email, AirDrop) and open it. Safari shows the trip: tap <b>Copy trip link</b>, then <b>Add shared trip</b> in the installed app. The GeoJSON file works too, under <b>New trip</b>, and keeps full detail and elevations.</p>
         </section>
@@ -209,9 +235,9 @@ export async function openPlanner(root) {
         <details class="advanced">
           <summary>How to edit</summary>
           <ul class="small help">
-            <li>Click the map to add a point to the selected line. With <b>Follow trails</b> on, the line follows mapped trails to it; off, it goes straight (off-trail).</li>
+            <li>Click (tap) the map to add a point to the selected line. The leg to it follows mapped <b>Trails</b>, <b>Trails + roads</b>, or goes <b>Straight</b> (off-trail). Shift+click goes the other way for one point.</li>
             <li>Drag a point to move it. Click on a line to insert a point there.</li>
-            <li>Right-click a point, or select it and press <b>Delete</b>, to remove it.</li>
+            <li>Right-click a point, or select it and press <b>Delete</b> (or the Delete button on the map), to remove it.</li>
             <li><b>Ctrl+Z</b> undo, <b>Ctrl+Shift+Z</b> redo, <b>W</b> waypoints, <b>R</b> route points, <b>Esc</b> deselect.</li>
             <li>Your draft is kept in this browser until you start over.</li>
           </ul>
@@ -221,10 +247,10 @@ export async function openPlanner(root) {
   root.append(shell);
   const $ = (s) => shell.querySelector(s);
   const form = {
-    tripName: $('[name=tripName]'), snap: $('[name=snap]'), margin: $('[name=margin]'), basemapZoom: $('[name=basemapZoom]'),
+    tripName: $('[name=tripName]'), margin: $('[name=margin]'), basemapZoom: $('[name=basemapZoom]'),
     terrainZoom: $('[name=terrainZoom]'), trails: $('[name=trails]'), pace: $('[name=pace]'),
   };
-  form.snap.checked = prefs.snap;
+  shell.querySelector(`[name=follow][value=${['trails', 'roads', 'off'].includes(prefs.follow) ? prefs.follow : 'trails'}]`).checked = true;
   form.margin.value = prefs.margin;
   form.basemapZoom.value = String(prefs.basemapZoom);
   form.terrainZoom.value = String(prefs.terrainZoom);
@@ -254,7 +280,7 @@ export async function openPlanner(root) {
   const centerOf = (b) => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
   const inside = (b, c) => !b || (c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3]);
   const region = (draftBox && regions.find((r) => inside(r.bbox, centerOf(draftBox)))) || regions[0] || null;
-  const trails = region?.trails ? new TrailSource(region.trails, sampler) : null;
+  const trails = region?.trails ? new TrailSource(region.trails, region.url, sampler) : null;
   if (region && !region.trails) status('This basemap has no trail layer, so lines are drawn straight between points.');
 
   let demSource = null;
@@ -286,8 +312,17 @@ export async function openPlanner(root) {
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-left');
   const scale = new maplibregl.ScaleControl({ unit: prefs.units });
   map.addControl(scale, 'bottom-left');
-  const zoomHint = h('<div class="zoom-hint">Zoom in to see trails, then click to start a route</div>');
+  const zoomHint = h('<div class="zoom-hint">Zoom in to see trails, then tap to start a route</div>');
   $('#planmap').append(zoomHint);
+  // On narrow screens the tools sit on the map (one element, moved), so they stay in reach.
+  const mapTools = h('<div class="map-tools"></div>');
+  $('#planmap').append(mapTools);
+  const narrow = matchMedia('(max-width: 800px)');
+  const placeTools = () => (narrow.matches ? mapTools.append($('.tools')) : form.tripName.closest('label').after($('.tools')));
+  placeTools();
+  narrow.addEventListener('change', placeTools);
+  const selBar = h('<div class="sel-bar hidden"><span></span><button class="btn small danger" data-x="del-sel">Delete</button><button class="btn small" data-x="desel">Done</button></div>');
+  $('#planmap').append(selBar);
   const onZoom = () => zoomHint.classList.toggle('hidden', map.getZoom() >= 12 || plan.lines.some((l) => l.pts.length));
   map.on('zoomend', onZoom);
   onZoom();
@@ -331,7 +366,7 @@ export async function openPlanner(root) {
   async function computeLeg(a, b) {
     let r = null;
     if (b.snap && trails) {
-      const net = await trails.linesIn(P.legBbox(a.c, b.c));
+      const net = await trails.linesIn(P.legBbox(a.c, b.c), b.snap === 'r');
       r = net ? P.routeLeg(net, a.c, b.c) : { coords: densify([a.c, b.c], P.DENSIFY_M), kind: 'straight', reason: 'long' };
     } else r = { coords: densify([a.c.slice(), b.c.slice()], P.DENSIFY_M), kind: 'straight' };
     for (const c of r.coords) {
@@ -403,6 +438,10 @@ export async function openPlanner(root) {
       type: 'FeatureCollection',
       features: plan.points.map((p) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: p.c }, properties: { id: p.id, name: p.name, sel: sel?.kind === 'wpt' && sel.id === p.id } })),
     });
+    const selW = sel?.kind === 'wpt' && plan.points.find((p) => p.id === sel.id);
+    const selOk = (sel?.kind === 'pt' && al?.pts[sel.i]) || selW;
+    selBar.classList.toggle('hidden', !selOk);
+    if (selOk) selBar.querySelector('span').textContent = selW ? (selW.name || 'Waypoint') : `Point ${sel.i + 1} of ${n}`;
     shell.querySelector('[data-x=undo]').disabled = !history.canUndo;
     shell.querySelector('[data-x=redo]').disabled = !history.canRedo;
     shell.querySelector('[data-x=reverse]').disabled = !al || al.pts.length < 2;
@@ -505,9 +544,12 @@ export async function openPlanner(root) {
   const redo = () => restore(history.redo(plan));
 
   /** Where a click at screen point `pt` lands: on a nearby drawn trail when snapping. */
+  const roadLayers = map.getStyle().layers.filter((l) => /^roads_(tunnels_|bridges_)?(minor|minor_service|major|link)$/.test(l.id)).map((l) => l.id);
   function snapPos(point, lngLat, snap) {
     if (!snap || !map.getLayer('trails-line')) return [lngLat.lng, lngLat.lat];
-    const feats = map.queryRenderedFeatures([[point.x - SNAP_PX, point.y - SNAP_PX], [point.x + SNAP_PX, point.y + SNAP_PX]], { layers: ['trails-line'] });
+    const layers = ['trails-line', ...(snap === 'r' ? roadLayers : [])];
+    const feats = map.queryRenderedFeatures([[point.x - SNAP_PX, point.y - SNAP_PX], [point.x + SNAP_PX, point.y + SNAP_PX]], { layers })
+      .filter((f) => f.layer.id === 'trails-line' || isWalkableRoad(f.properties));
     let best = null;
     for (const f of feats) {
       const g = f.geometry;
@@ -532,10 +574,16 @@ export async function openPlanner(root) {
     const ll = map.unproject([best.x, best.y]);
     return [ll.lng, ll.lat];
   }
-  const snapOn = (ev) => form.snap.checked !== !!ev?.shiftKey;
+  // How the leg into a new point goes: the Follow setting, or the other way with Shift.
+  const snapOn = (ev) => {
+    const v = followValue(prefs.follow);
+    return ev?.shiftKey ? (v ? false : true) : v;
+  };
 
+  let lastTouch = 0; // fingers get a bigger target than the mouse
   function hitTest(point) {
-    const box = [[point.x - 6, point.y - 6], [point.x + 6, point.y + 6]];
+    const r = Date.now() - lastTouch < 1000 ? 16 : 6;
+    const box = [[point.x - r, point.y - r], [point.x + r, point.y + r]];
     const f = map.queryRenderedFeatures(box, { layers: ['plan-wpts', 'plan-pts', 'plan-legs-hit'] });
     const w = f.find((x) => x.layer.id === 'plan-wpts');
     if (w) return { kind: 'wpt', id: w.properties.id };
@@ -554,7 +602,7 @@ export async function openPlanner(root) {
     sel = { kind: 'wpt', id: w.id };
     renderLists();
     renderMap();
-    shell.querySelector(`.wpts li[data-id="${w.id}"] input.name`)?.focus();
+    if (!narrow.matches) shell.querySelector(`.wpts li[data-id="${w.id}"] input.name`)?.focus();
   }
   function deleteSel() {
     if (sel?.kind === 'pt') {
@@ -616,25 +664,47 @@ export async function openPlanner(root) {
     e.preventDefault(); // no map panning: this drag moves the point
     dragging = { ...hit, before: JSON.parse(JSON.stringify(plan)), start: e.point, moved: false, shift: e.originalEvent.shiftKey };
   });
+  // Touch: a finger that starts on a point drags it; anywhere else it pans the map as usual.
+  map.on('touchstart', (e) => {
+    lastTouch = Date.now();
+    if (e.points.length !== 1) return;
+    const hit = hitTest(e.point);
+    if (!hit || hit.kind === 'leg') return;
+    e.preventDefault();
+    dragging = { ...hit, before: JSON.parse(JSON.stringify(plan)), start: e.point, moved: false, shift: false };
+  });
+  map.on('touchmove', (e) => {
+    lastTouch = Date.now();
+    if (dragging) moveDrag(e);
+  });
+  map.on('touchend', () => {
+    lastTouch = Date.now();
+    endDrag();
+  });
+  map.on('touchcancel', () => endDrag());
   map.on('mousemove', (e) => {
     if (!dragging) {
+      if (Date.now() - lastTouch < 1000) return;
       const hit = hitTest(e.point);
       map.getCanvas().style.cursor = hit ? (hit.kind === 'leg' ? 'copy' : 'move') : 'crosshair';
       return;
     }
+    moveDrag(e);
+  });
+  function moveDrag(e) {
     if (!dragging.moved && Math.hypot(e.point.x - dragging.start.x, e.point.y - dragging.start.y) < 3) return;
     dragging.moved = true;
     if (dragging.kind === 'pt') {
       const al = P.activeLine(plan);
       const p = al.pts[dragging.i];
-      const ll = snapPos(e.point, e.lngLat, p.snap !== dragging.shift);
+      const ll = snapPos(e.point, e.lngLat, dragging.shift ? !p.snap : p.snap);
       al.pts[dragging.i] = P.pt(ll, p.snap);
     } else {
       const w = plan.points.find((x) => x.id === dragging.id);
       if (w) w.c = [e.lngLat.lng, e.lngLat.lat].map((v) => Math.round(v * 1e6) / 1e6);
     }
     renderMap();
-  });
+  }
   const endDrag = () => {
     if (!dragging) return;
     const d = dragging;
@@ -686,6 +756,12 @@ export async function openPlanner(root) {
   // ---- side panel input ----------------------------------------------------------------------
   shell.querySelectorAll('[name=mode]').forEach((r) => (r.onchange = () => setMode(r.value)));
   $('[data-x=undo]').onclick = undo;
+  selBar.querySelector('[data-x=del-sel]').onclick = deleteSel;
+  selBar.querySelector('[data-x=desel]').onclick = () => {
+    sel = null;
+    renderLists();
+    renderMap();
+  };
   $('[data-x=redo]').onclick = redo;
   $('[data-x=reverse]').onclick = () => {
     const al = P.activeLine(plan);
@@ -761,10 +837,10 @@ export async function openPlanner(root) {
     });
   }
 
-  form.snap.onchange = () => {
-    prefs.snap = form.snap.checked;
+  shell.querySelectorAll('[name=follow]').forEach((r) => (r.onchange = () => {
+    prefs.follow = r.value;
     savePrefs();
-  };
+  }));
   const exportPrefs = () => {
     prefs.margin = Number(form.margin.value);
     prefs.basemapZoom = Number(form.basemapZoom.value);
@@ -909,9 +985,10 @@ export async function openPlanner(root) {
       }
     const out = [];
     for (const chunk of chunks) {
-      const net = await trails.linesIn(padBbox(bboxOf({ type: 'LineString', coordinates: chunk }), 0.3));
+      const snap = followValue(prefs.follow) || true;
+      const net = await trails.linesIn(padBbox(bboxOf({ type: 'LineString', coordinates: chunk }), 0.3), snap === 'r');
       await new Promise((r) => setTimeout(r)); // let the status line paint
-      const pts = net ? P.fitLine(chunk, buildGraph(net)) : P.importGeoJSON({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: chunk } }).plan.lines[0].pts;
+      const pts = net ? P.fitLine(chunk, buildGraph(net), { snap }) : P.importGeoJSON({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: chunk } }).plan.lines[0].pts;
       // Chunks share their end point: the next chunk's first leg starts where this one ended.
       out.push(...(out.length ? pts.slice(1) : pts));
     }
@@ -966,6 +1043,11 @@ export async function openPlanner(root) {
     window.removeEventListener('mouseup', endDrag);
     map.remove();
   };
+}
+
+/** Follow setting -> a point's snap value: false (straight), true (trails), 'r' (trails + roads). */
+function followValue(f) {
+  return f === 'off' ? false : f === 'roads' ? 'r' : true;
 }
 
 function readJSON(key) {

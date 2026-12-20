@@ -33,11 +33,13 @@ export function addLine(plan, name) {
 export const activeLine = (plan) => plan.lines.find((l) => l.id === plan.active) || null;
 
 const r6 = (v) => Math.round(v * 1e6) / 1e6;
-export const pt = (lonLat, snap) => ({ c: [r6(lonLat[0]), r6(lonLat[1])], snap: !!snap });
+/** snap: false = straight leg into this point, true = follow trails, 'r' = follow trails and roads. */
+export const snapValue = (v) => (v === 'r' || v === 2 ? 'r' : !!v);
+export const pt = (lonLat, snap) => ({ c: [r6(lonLat[0]), r6(lonLat[1])], snap: snapValue(snap) });
 
 /** Cache key of the leg a -> b (control points). */
 export function legKey(a, b) {
-  return `${a.c[0]},${a.c[1]}>${b.c[0]},${b.c[1]}${b.snap ? 's' : ''}`;
+  return `${a.c[0]},${a.c[1]}>${b.c[0]},${b.c[1]}${b.snap === 'r' ? 'r' : b.snap ? 's' : ''}`;
 }
 
 /** Legs of a line: [{a, b, key}], one per consecutive pair of control points. */
@@ -105,7 +107,7 @@ export function planToFeatures(plan, coordsOf) {
 /** The "ssm.plan" member saved in exported GeoJSON, so the planner can reopen it with its control points. */
 export function planMember(plan) {
   return {
-    lines: plan.lines.filter((l) => l.pts.length).map((l) => ({ name: l.name, color: l.color, pts: l.pts.map((p) => [p.c[0], p.c[1], p.snap ? 1 : 0]) })),
+    lines: plan.lines.filter((l) => l.pts.length).map((l) => ({ name: l.name, color: l.color, pts: l.pts.map((p) => [p.c[0], p.c[1], p.snap === 'r' ? 2 : p.snap ? 1 : 0]) })),
   };
 }
 
@@ -171,7 +173,7 @@ export const planFromGeoJSON = (fc, opts) => importGeoJSON(fc, opts).plan;
  * @param g      buildGraph() of the trails around it
  * @returns [{c, snap}] control points
  */
-export function fitLine(coords, g, { tolM = 25, exactTolM = 5, maxStepM = 5000 } = {}) {
+export function fitLine(coords, g, { tolM = 25, exactTolM = 5, maxStepM = 5000, snap = true } = {}) {
   const s = densify(coords.map((c) => [c[0], c[1]]), DENSIFY_M);
   const n = s.length;
   const d = cumulativeDistance(s);
@@ -242,7 +244,7 @@ export function fitLine(coords, g, { tolM = 25, exactTolM = 5, maxStepM = 5000 }
     if (best > i) {
       flushOff(i);
       out[out.length - 1] = pt(snapAt(i).coord, out[out.length - 1].snap); // start the leg on the trail
-      out.push(pt(snapAt(best).coord, true));
+      out.push(pt(snapAt(best).coord, snap));
       i = best;
     } else {
       if (offFrom == null) offFrom = i;

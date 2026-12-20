@@ -37,9 +37,31 @@
 .btn.file { cursor: pointer; margin: 0 !important; font-weight: 600 !important; }
 .plan-side form.paste { background: none; border: 0; padding: 0; }
 
+/* Tools: in the panel on wide screens, on the map on narrow ones (moved by planner.js). */
+.plan-side .tools .seg { margin: 8px 0; }
+.seg.follow span { font-size: 14px; }
+.map-tools { position: absolute; z-index: 2; left: 8px; right: 8px; bottom: 34px; display: none; }
+.sel-bar { position: absolute; z-index: 3; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px 6px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 1px 4px rgba(24, 61, 43, .3);
+  font-size: 14px; font-weight: 600; white-space: nowrap; }
+.sel-bar span { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; }
+
 @media (max-width: 800px) {
-  .planner { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; }
-  .plan-side { border-left: 0; border-top: 1px solid var(--line); }
+  .planner { grid-template-columns: 1fr; grid-template-rows: 62% 1fr; }
+  .plan-side { border-left: 0; border-top: 1px solid var(--line); padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+  .map-tools { display: block; }
+  .map-tools .tools { display: grid; grid-template-columns: 1fr auto; gap: 6px; background: rgba(244, 239, 226, .94); border: 1px solid var(--line);
+    border-radius: var(--r); padding: 6px; box-shadow: 0 1px 4px rgba(24, 61, 43, .3); }
+  .map-tools .seg { margin: 0; }
+  .map-tools .seg.follow { grid-column: 1 / -1; grid-row: 2; }
+  .map-tools .seg span { min-height: 32px; font-size: 13px; padding: 2px 6px; }
+  .map-tools .row { margin: 0; flex-wrap: nowrap; gap: 4px; grid-column: 2; grid-row: 1; }
+  .map-tools .row .btn { min-width: 36px; min-height: 34px; padding: 0 8px; font-size: 16px; }
+  .map-tools .lbl { display: none; }
+  .planner .maplibregl-ctrl-bottom-left { display: none; }
+  .plan-list input.name, .plan-list textarea.desc, .plan-side input[type=text] { font-size: 16px; } /* no iOS zoom on focus */
+  .zoom-hint { white-space: nowrap; font-size: 13px; }
+  .sel-bar { top: 52px; }
 }
 .zoom-hint { position: absolute; z-index: 2; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: none;
   background: var(--forest); color: var(--parchment); padding: 6px 12px; border-radius: var(--r); font-size: 14px; font-weight: 600; }

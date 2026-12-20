@@ -41,7 +41,7 @@ The share button (top bar of a trip) gives a **link that carries the trip itself
 
 `…/stupidsimplemaps/plan/` is a planning page for a computer, linked from the trip list. It replaces the CalTopo step for routes along mapped trails:
 
-- Click the map to add points; with **Follow trails** on, the line follows the trail layer between them (same fastest-path routing as the app, Tobler time). Off (or Shift+click), the leg goes straight, for off-trail stretches. A point more than 250 m from any trail, or trails that don't connect, also give a straight (dashed) leg.
+- Click (or tap) the map to add points. New legs follow **Trails** (the trail layer, same fastest-path routing as the app, Tobler time), **Trails + roads** (adds the basemap's walkable roads, no motorways), or go **Straight** for off-trail stretches; Shift+click goes the other way for one point. Works on phones too: the tools sit on the map, a finger on a point drags it, and a selected point gets a Delete button. Also reachable from **New trip** in the app. A point more than 250 m from any trail, or trails that don't connect, also give a straight (dashed) leg.
 - Drag points to move them, click a line to insert a point, right-click or Delete to remove one, Ctrl+Z / Ctrl+Shift+Z to undo and redo. Several lines (days) and named waypoints.
 - Live distance, gain/loss, Tobler and Naismith times, and the elevation profile of the selected line.
 - **Make share link** gives the same `#/s/1.…` link the app's share button makes; **Download GeoJSON** gives the same file, plus the planner's control points (`ssm.plan`) so the planner can reopen and keep editing it. Both carry the region margin and detail to save.
