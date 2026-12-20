@@ -99,3 +99,37 @@
   .zoom-hint { top: 56px; }
   .sel-bar { top: 100px; }
 }
+
+/* Desktop bar above the search box: back to the main menu, Import and Export menus, save state. */
+.plan-bar { position: absolute; z-index: 5; top: 10px; left: 10px; right: 60px; display: flex; align-items: center; gap: 6px; pointer-events: none; }
+.plan-bar > * { pointer-events: auto; }
+.plan-bar .menu { position: relative; }
+.plan-bar .menu > button[aria-expanded=true] { background: var(--parchment); border-color: var(--forest); }
+.menu-panel { position: absolute; top: calc(100% + 6px); left: 0; width: 380px; max-height: calc(100vh - 90px); overflow: auto; padding: 4px 14px 12px;
+  background: var(--ground); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 2px 10px rgba(24, 61, 43, .35); }
+.menu-panel h3 { margin: 12px 0 6px; font-size: 15px; }
+.menu-panel label { display: block; margin: 10px 0; font-weight: 600; font-size: 14px; }
+.menu-panel input[type=range] { display: block; width: 100%; }
+.menu-panel .grid2 { gap: 0 12px; }
+.menu-panel .field { display: block; margin: 10px 0; }
+.menu-panel .field > span:first-child { font-weight: 600; font-size: 14px; }
+.menu-panel .field .muted { display: block; margin-top: 4px; font-size: 13px; }
+.menu-panel form.paste { background: none; border: 0; padding: 0; }
+.save-state { padding: 4px 8px; border-radius: var(--r); background: rgba(244, 239, 226, .92); color: var(--forest); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.save-state:empty { display: none; }
+.save-state.warn { color: var(--bark); box-shadow: inset 3px 0 0 var(--ember); }
+.plan-side .side-save { display: none; margin: 4px 0; white-space: normal; }
+.device-trips .meta { padding: 2px 0 0; }
+.device-trips li { cursor: default; padding: 6px 8px; }
+.plan-search { top: 54px; }
+.zoom-hint, .sel-bar { top: 102px; }
+@media (min-width: 801px) {
+  .plan-side header .back { display: none; } /* it sits in the bar on the map */
+}
+@media (max-width: 800px) {
+  .plan-bar { display: none; }
+  .plan-side .side-save { display: block; }
+  .plan-search { top: 8px; }
+  .zoom-hint { top: 56px; }
+  .sel-bar { top: 100px; }
+}
