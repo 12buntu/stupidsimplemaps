@@ -42,6 +42,7 @@ The share button (top bar of a trip) gives a **link that carries the trip itself
 `…/stupidsimplemaps/plan/` is a planning page for a computer, linked from the trip list. It replaces the CalTopo step for routes along mapped trails:
 
 - Click (or tap) the map to add points. New legs follow **Trails** (the trail layer, same fastest-path routing as the app, Tobler time), **Trails + roads** (adds the basemap's walkable roads, no motorways), or go **Straight** for off-trail stretches; Shift+click goes the other way for one point. Works on phones too: the tools sit on the map, a finger on a point drags it, and a selected point gets a Delete button. Also reachable from **New trip** in the app. A point more than 250 m from any trail, or trails that don't connect, also give a straight (dashed) leg.
+- **Search box** on the map: a place name, coordinates (decimal degrees, degrees-minutes-seconds, degrees-decimal-minutes, UTM, MGRS, plus codes) or a map link (Google Maps, OpenStreetMap, Apple Maps, CalTopo, Bing, `geo:`). The result gets a pin with **Start route here**, **Add to <line>** and **Add waypoint**. Unlabelled number pairs are read latitude, longitude (the other order is listed second); N/S/E/W or lat/lon labels settle it. Coordinates and links are read in the page with no network call. Place names go to [Nominatim](https://nominatim.org) (OpenStreetMap, no key) on Enter only, at most one request a second, cached for 30 days in `localStorage`, within its [usage policy](https://operations.osmfoundation.org/policies/nominatim/). Set the repo variable `GEOCODER_URL` to another Nominatim-compatible `/search` endpoint, or to `off`, and redeploy to change or disable it for everyone. Short `maps.app.goo.gl` links can't be expanded from a browser page; open them and paste the full address.
 - Drag points to move them, click a line to insert a point, right-click or Delete to remove one, Ctrl+Z / Ctrl+Shift+Z to undo and redo. Several lines (days) and named waypoints.
 - Live distance, gain/loss, Tobler and Naismith times, and the elevation profile of the selected line.
 - **Make share link** gives the same `#/s/1.…` link the app's share button makes; **Download GeoJSON** gives the same file, plus the planner's control points (`ssm.plan`) so the planner can reopen and keep editing it. Both carry the region margin and detail to save.
@@ -92,6 +93,7 @@ app/
   js/dem.js           elevation sampling from terrarium tiles
   plan/index.html, js/planner.js  desktop trip planner (online)
   js/plan-core.js     planner model: legs, undo history, export/import
+  js/plan-search.js   planner search box: coordinate/link parsing, geocoder
 scripts/build.mjs, scripts/serve.mjs
 ```
 

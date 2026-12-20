@@ -122,6 +122,11 @@ function* descendants(el, name) {
   }
 }
 const num = (s) => (s === '' || s == null ? NaN : Number(s));
+/** A real longitude/latitude pair (rejects blanks parsed as 0 and swapped or junk values). */
+const okLonLat = (lon, lat) => Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lon) <= 180 && Math.abs(lat) <= 90;
+/** Number(''), Number(' ') and Number(null) are 0; a blank must not become 0 degrees. */
+const numOrNaN = (t) => (t == null || String(t).trim() === '' ? NaN : Number(t));
+
 const fc = (features, name) => ({ type: 'FeatureCollection', ...(name ? { name } : {}), features });
 const feature = (geometry, props) => ({ type: 'Feature', properties: props, geometry });
 
@@ -129,7 +134,7 @@ const feature = (geometry, props) => ({ type: 'Feature', properties: props, geom
 
 function gpxPt(el) {
   const lon = num(el.attrs.lon), lat = num(el.attrs.lat);
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+  if (!okLonLat(lon, lat)) return null;
   const ele = num(txt(kid(el, 'ele')));
   return Number.isFinite(ele) ? [lon, lat, ele] : [lon, lat];
 }
@@ -172,8 +177,9 @@ export function gpxToGeoJSON(src) {
 // ---- KML ----------------------------------------------------------------------------------
 
 function kmlCoords(s) {
-  return s.trim().split(/\s+/).map((t) => t.split(',').map(Number))
-    .filter((c) => c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]))
+  // Tuples are "lon,lat[,alt]" separated by whitespace; some writers put spaces after the commas.
+  return s.trim().replace(/\s*,\s*/g, ',').split(/\s+/).map((t) => t.split(',').map(numOrNaN))
+    .filter((c) => c.length >= 2 && okLonLat(c[0], c[1]))
     .map((c) => (c.length > 2 && Number.isFinite(c[2]) && c[2] !== 0 ? [c[0], c[1], c[2]] : [c[0], c[1]]));
 }
 /** KML colours are aabbggrr. */
@@ -195,7 +201,7 @@ function kmlGeoms(el) {
         break;
       }
       case 'Track': {
-        const l = kids(c, 'coord').map((x) => txt(x).split(/\s+/).map(Number)).filter((v) => Number.isFinite(v[0]) && Number.isFinite(v[1])).map((v) => (Number.isFinite(v[2]) ? v.slice(0, 3) : v.slice(0, 2)));
+        const l = kids(c, 'coord').map((x) => txt(x).trim().split(/\s+/).map(numOrNaN)).filter((v) => okLonLat(v[0], v[1])).map((v) => (Number.isFinite(v[2]) ? v.slice(0, 3) : v.slice(0, 2)));
         if (l.length >= 2) out.push({ type: 'LineString', coordinates: l });
         break;
       }

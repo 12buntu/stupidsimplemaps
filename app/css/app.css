@@ -120,6 +120,7 @@ progress::-moz-progress-bar { background: var(--ember); }
 .trips a span { color: var(--muted); font-size: 13px; }
 .trips .broken { color: var(--muted); }
 .trips .broken span { color: var(--danger); font-size: 13px; }
+.trips a.btn { flex: none; flex-direction: row; color: var(--fg); }
 
 /* Trip map: hard corners */
 .trip { position: fixed; inset: 0; --r: 0px; }

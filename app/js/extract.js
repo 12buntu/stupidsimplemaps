@@ -94,6 +94,10 @@ export async function extractPMTiles(source, bbox, minZ, maxZ, writer, { onProgr
   await pool(ranges, concurrency, async (r) => {
     const { data } = await src.getBytes(r.offset, r.length, signal, header.etag);
     const buf = new Uint8Array(data);
+    // A short reply (dropped connection, proxy, CDN ignoring Range) would otherwise be saved
+    // as truncated tiles in a trip that looks complete.
+    if (buf.byteLength !== r.length)
+      throw new Error(`The map server sent ${buf.byteLength} bytes instead of ${r.length}. Try saving again.`);
     for (const c of r.contents) {
       const bytes = buf.slice(c.offset - r.offset, c.offset - r.offset + c.length);
       for (const t of c.tiles) writer.addTile(t.z, t.x, t.y, bytes, c.offset);

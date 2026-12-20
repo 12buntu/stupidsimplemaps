@@ -12,6 +12,9 @@ export const DEFAULTS = {
   // Trail layer (PMTiles, layer "trails", built by basemap/trails.py). Empty = the one listed
   // with the basemap region in regions.json, if any.
   trailsUrl: '',
+  // Place-name search in the planner: a Nominatim-compatible /search endpoint. config.json can
+  // set it to "" to turn place search off for everyone without an app update.
+  geocoderUrl: 'https://nominatim.openstreetmap.org/search',
 };
 
 export const TRAILS_ATTRIBUTION =
@@ -38,6 +41,7 @@ export async function loadConfig() {
   try {
     const cfg = await (await fetch(new URL('../config.json', import.meta.url))).json();
     if (cfg.basemapUrl) DEFAULTS.basemapUrl = cfg.basemapUrl;
+    if (typeof cfg.geocoderUrl === 'string') DEFAULTS.geocoderUrl = cfg.geocoderUrl;
   } catch {
     /* no config: keep built-in defaults */
   }

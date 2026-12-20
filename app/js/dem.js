@@ -56,7 +56,10 @@ export class DemSampler {
     const g = (x, y) => t.h[y * t.width + x];
     const top = g(x0, y0) * (1 - ax) + g(x1, y0) * ax;
     const bot = g(x0, y1) * (1 - ax) + g(x1, y1) * ax;
-    return Math.round((top * (1 - ay) + bot * ay) * 10) / 10;
+    const e = (top * (1 - ay) + bot * ay);
+    // Terrarium has no nodata value; treat anything off the planet's range as missing.
+    if (!Number.isFinite(e) || e < -500 || e > 9000) return null;
+    return Math.round(e * 10) / 10;
   }
 
   /** Set coords[i][2] from the DEM, in place. Keeps an existing value where the DEM has none. */
