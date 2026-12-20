@@ -2,6 +2,10 @@
 import { listTrips, deleteTrip } from './opfs.js';
 import { h, esc, formatBytes } from './ui.js';
 import { loadConfig } from './sources.js';
+import { tagRoot, lockPageZoom, isStandalone, separateAppStorage, canPromptInstall, promptInstall, onInstallChange, installSteps } from './platform.js';
+
+tagRoot();
+lockPageZoom();
 
 const root = document.getElementById('app');
 let cleanup = null;
@@ -37,23 +41,11 @@ async function renderList() {
   const trips = await listTrips();
   const est = await navigator.storage.estimate?.().catch(() => null);
   const persisted = await navigator.storage.persisted?.().catch(() => false);
-  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
   root.innerHTML = '';
   const page = h(`
     <div class="page">
       <header><h2>Stupid Simple Maps</h2></header>
-      ${ios && !standalone ? `
-      <div class="hint install">
-        <p><b>Install the app first.</b> It works offline from your Home Screen like a normal app, no App Store needed:</p>
-        <ol>
-          <li>Tap Safari’s <b>Share</b> button (the square with an arrow; on iOS 26 it’s under <b>⋯</b> next to the address bar).</li>
-          <li>Scroll down and tap <b>Add to Home Screen</b>. Leave <b>Open as Web App</b> on, then tap <b>Add</b>.</li>
-          <li>Close Safari and open the <b>Maps</b> icon you just added to your Home Screen (not Apple Maps).</li>
-          <li>Add your trips there: <b>New trip</b> for a CalTopo file, or <b>Add shared trip</b> after copying a link someone sent you.</li>
-        </ol>
-        <p class="muted small">Why: Safari and the installed app keep separate trips, so trips you save here won’t show up in the app. The installed app also keeps them more reliably; Safari may clear a site’s data after a few weeks without a visit.</p>
-      </div>` : ''}
+      ${installHint()}
       <ul class="trips">
         ${trips.map((t) => `
           <li data-id="${esc(t.id)}">
@@ -74,6 +66,9 @@ async function renderList() {
       <p class="small"><a href="plan/">Trip planner</a> <span class="muted">· draw a route along trails, then save it here or send it to a phone</span></p>
       <p class="muted small">${est ? `Using ${formatBytes(est.usage)} of ${formatBytes(est.quota)} available.` : ''} ${persisted ? 'Storage is persistent.' : 'Storage may be cleared by the system if space runs low.'}</p>
     </div>`);
+  page.querySelector('[data-x=install]')?.addEventListener('click', async () => {
+    if (await promptInstall()) renderList();
+  });
   page.querySelectorAll('[data-x=del]').forEach((btn) => {
     btn.onclick = async () => {
       if (btn.dataset.confirm) {
@@ -81,12 +76,12 @@ async function renderList() {
         renderList();
       } else {
         btn.dataset.confirm = '1';
-        btn.textContent = 'Tap again to delete';
+        btn.textContent = 'Confirm delete';
         btn.classList.add('danger');
       }
     };
   });
-  // Add shared trip: read the link from the clipboard (iOS asks to allow Paste), or paste it by hand.
+  // Add shared trip: read the link from the clipboard (some browsers ask to allow Paste), or paste it by hand.
   const form = page.querySelector('form.paste');
   const err = form.querySelector('.error');
   const openShared = async (text) => {
@@ -116,6 +111,42 @@ async function renderList() {
   };
   root.append(page);
 }
+
+/**
+ * Install advice for this browser. On iOS, browser and Home Screen app keep separate trips, so
+ * installing first matters; elsewhere the installed app shares the browser's trips.
+ */
+function installHint() {
+  if (isStandalone()) return '';
+  if (separateAppStorage)
+    return `
+      <div class="hint install">
+        <p><b>Install the app first.</b> It works offline from your Home Screen like a normal app, no App Store needed:</p>
+        <ol>
+          ${installSteps()}
+          <li>Add your trips there: <b>New trip</b> for a CalTopo file, or <b>Add shared trip</b> after copying a link someone sent you.</li>
+        </ol>
+        <p class="muted small">Why: on iPhone and iPad the browser and the installed app keep separate trips, so trips you save here won’t show up in the app. The installed app also keeps them more reliably; the browser may clear a site’s data after a few weeks without a visit.</p>
+      </div>`;
+  if (canPromptInstall())
+    return `
+      <div class="hint install row">
+        <p><b>Install the app</b> for its own icon and a full-screen map. Trips you save here show up there too.</p>
+        <button class="btn primary" data-x="install">Install</button>
+      </div>`;
+  const steps = installSteps();
+  return steps
+    ? `
+      <div class="hint install">
+        <p><b>Tip: install the app</b> for its own icon and a full-screen map. Trips you save here show up there too.</p>
+        <ol>${steps}</ol>
+      </div>`
+    : '';
+}
+// The install prompt can arrive after the list is drawn: redraw it to offer the button.
+onInstallChange(() => {
+  if ((location.hash || '#/') === '#/') renderList();
+});
 
 window.addEventListener('hashchange', render);
 navigator.storage?.persist?.().catch(() => {});

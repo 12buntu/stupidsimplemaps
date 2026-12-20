@@ -13,6 +13,7 @@ import { openSink, writeJSON, getFile, deleteTrip } from './opfs.js';
 import { DemSampler } from './dem.js';
 import { readNetwork } from './network.js';
 import { PMTiles } from 'pmtiles';
+import { separateAppStorage, isStandalone } from './platform.js';
 import { h, esc, formatBytes } from './ui.js';
 import { openSettings } from './settings.js';
 import { readShareSettings } from './share.js';
@@ -34,21 +35,19 @@ const TRAILS_MIN_ZOOM = 8;
 export async function openImporter(root, shared = null) {
   document.title = shared ? 'Shared trip' : 'New trip';
   root.innerHTML = '';
-  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const page = h(`
     <div class="page">
       <header><a class="btn round" href="#/" aria-label="Back">‹</a><h2>${shared ? 'Shared trip' : 'New trip'}</h2>
         <button class="btn round" data-x="settings" aria-label="Settings">⚙︎</button></header>
-      ${shared && ios && !standalone ? `
+      ${shared && separateAppStorage && !isStandalone() ? `
       <div class="hint handoff">
-        <p><b>To keep this trip in the installed app</b> (Safari and the Home Screen app keep separate trips):</p>
+        <p><b>To keep this trip in the installed app</b> (on iPhone and iPad the browser and the Home Screen app keep separate trips):</p>
         <ol>
           <li><button class="btn primary" data-x="copy">Copy trip link</button></li>
           <li>Open the app. Not installed yet? Tap <b>Share</b> › <b>Add to Home Screen</b> first; it opens to an empty trip list, that’s expected.</li>
           <li>In the app, tap <b>Add shared trip</b>.</li>
         </ol>
-        <p class="muted small">Or just save it below, here in Safari. It works offline too, but Safari may clear it if you don’t open it for a few weeks.</p>
+        <p class="muted small">Or just save it below, here in the browser. It works offline too, but the browser may clear it if you don’t open it for a few weeks.</p>
       </div>` : ''}
       <section class="step1${shared ? ' hidden' : ''}">
         <label class="file-drop">

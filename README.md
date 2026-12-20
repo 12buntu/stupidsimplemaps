@@ -1,6 +1,6 @@
 # Stupid Simple Maps
 
-Offline hiking maps for iPhone, from a CalTopo map. No Xcode, no App Store, no paid Apple developer account: it's a static web app you add to your Home Screen.
+Offline hiking maps from a CalTopo map, for iPhone, Android and desktop browsers. No app store, no Xcode, no paid developer account: it's a static web app you install from the browser (Add to Home Screen on iPhone, Install app on Android and in desktop Chrome/Edge).
 
 > Fresh start (December 2026). The earlier code lives on the [`archive`](../../tree/archive) branch.
 
@@ -21,7 +21,7 @@ One static app, hosted on GitHub Pages. **Trips never touch this repo**: each tr
 
 - Map with your CalTopo lines, waypoints and areas, plus hillshade and contours (ft or m).
 - **Default trails underneath your lines**: OpenStreetMap footpaths and tracks with names, long-distance hiking routes (Appalachian Trail, Mountains-to-Sea Trail, …) highlighted, plus US Forest Service and National Park Service trails that OSM is missing (green and purple). Tap a trail for its name, source, profile and times.
-- Live GPS position with accuracy circle; compass heading (iOS asks for permission on tap). GPS runs only while the app is on screen.
+- Live GPS position with accuracy circle; compass heading on phones (iOS asks for permission on tap; desktops have no compass and say so). GPS runs only while the app is on screen.
 - Tap a line: distance, gain/loss, elevation profile (drag on it to see the spot on the map), time estimates.
 - **Route** (⤳): tap a start and end, or "From my location", and the app finds the fastest way over your imported lines **and the default trails** (Tobler time, so it avoids needless climbs), and lists the trails it takes. Forest roads (tracks) count as trails; no road routing.
 - **Stops**: once A and B are set, tap more points to route A → 1 → 2 → … → B. Each stop goes where it adds the least time; tap a numbered stop to remove it. Use stops to force one way when there are several, and to get distance, climb and time for each leg.
@@ -53,7 +53,7 @@ The share button (top bar of a trip) gives a **link that carries the trip itself
 - Each trip lives in the Origin Private File System under `trips/<trip-id>/` (`meta.json`, `trip.json`, `basemap.pmtiles`, `terrain.pmtiles`, `trails.pmtiles`, `network.json`). Per-trip settings use `localStorage` keys `ssm:trip:<trip-id>:*`.
 - The app calls `navigator.storage.persist()` on launch and checks `navigator.storage.estimate()` before downloading.
 - The service worker caches only the app shell, libraries, sprites and glyphs. Map tiles are never in the HTTP cache.
-- On iOS, Safari and the installed Home Screen app have **separate** storage. Install first, then add trips inside the installed app.
+- On iOS/iPadOS, the browser and the installed Home Screen app have **separate** storage. Install first, then add trips inside the installed app. Android and desktop browsers share storage with the installed app, so trips saved in the browser show up there too.
 
 ## Data sources
 
@@ -99,9 +99,17 @@ scripts/build.mjs, scripts/serve.mjs
 
 `.github/workflows/pages.yml` tests, builds and deploys `dist/` on every push to `main`. One-time setup: repo **Settings › Pages › Source: GitHub Actions**, and the R2 setup in [basemap/README.md](basemap/README.md).
 
+### Platform handling
+
+`app/js/platform.js` holds the few things that differ by device. Features are detected where an API exists (install prompt, Web Share, compass permission, display mode); the user agent is read only for install wording and for iOS's separate app storage. Pages never zoom on touch screens (pinch or double-tap); the map and profile keep their own gestures; desktop browser zoom (Ctrl/⌘ +/−) is left alone. Map buttons sit below iOS 26's top blur only in the installed iPhone app (`html.ios.standalone`).
+
 ### Testing on an iPhone
 
 Open the Pages URL in Safari, **Share › Add to Home Screen**, open the installed app, add a trip, then turn on airplane mode and check: the app opens, the map and contours render, tapping lines shows profiles, routing works, GPS shows your position.
+
+### Testing on Android
+
+Open the Pages URL in Chrome, tap **Install** on the trip list (or menu › **Install app**), then repeat the airplane-mode checks above. Also check the compass in portrait and landscape, and the pin form with the keyboard open.
 
 Sharing: send a trip link to yourself over Messages and mail, tap it (it opens in Safari), use **Copy trip link**, then **Add shared trip** in the installed app. Note how long a link each app passes through intact.
 
