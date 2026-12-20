@@ -157,19 +157,38 @@ onInstallChange(() => {
 window.addEventListener('hashchange', render);
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) {
-  // A new version installs in the background and takes over at once, but this page keeps running
-  // the code it started with: offer a reload. Check for updates whenever the app comes back to
-  // the screen too (a Home Screen app is often resumed, not relaunched).
-  const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || document.querySelector('.update-ready')) return;
+  // A new version installs in the background and then waits: this page keeps the code it started
+  // with (mixing old and new modules breaks things). Offer a button that switches and reloads.
+  // Check for updates whenever the app comes back to the screen too (a Home Screen app is often
+  // resumed, not relaunched).
+  let switching = false;
+  const hadController = !!navigator.serviceWorker.controller; // false on the very first visit
+  const offerUpdate = (worker) => {
+    if (!navigator.serviceWorker.controller || document.querySelector('.update-ready')) return;
     const b = document.createElement('button');
     b.className = 'update-ready';
-    b.textContent = 'App updated · tap to reload';
-    b.onclick = () => location.reload();
+    b.textContent = worker ? 'Update ready · tap to reload' : 'App updated · tap to reload';
+    b.onclick = () => {
+      if (!worker) return location.reload();
+      b.disabled = true;
+      switching = true;
+      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+      worker.postMessage('skipWaiting');
+    };
     document.body.append(b);
+  };
+  // Switched from another tab: this one now runs on the new version's files, so reload soon.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (switching || !hadController) return;
+    document.querySelector('.update-ready')?.remove();
+    offerUpdate(null);
   });
   navigator.serviceWorker.register('./sw.js').then((reg) => {
+    if (reg.waiting) offerUpdate(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => w.state === 'installed' && offerUpdate(w));
+    });
     document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && reg.update().catch(() => {}));
   }).catch((e) => console.warn('SW registration failed', e));
 }
