@@ -152,3 +152,17 @@ test('fitLine: an off-trail stretch stays straight, trail parts still snap', () 
   assert.ok(off.some((p) => haversine(p.c, at(1000, 600)) < 10), 'keeps the far off-trail point');
   assert.ok(pts.length <= 8, `${pts.length} points`);
 });
+
+test('roads: snap value survives keys, files and reversing', () => {
+  const plan = P.emptyPlan();
+  const l = P.addLine(plan);
+  l.pts.push(P.pt(at(0, 0), true), P.pt(at(500, 0), 'r'), P.pt(at(900, 0), false));
+  const keys = P.legsOf(l).map((g) => g.key);
+  assert.ok(keys[0].endsWith('r'));
+  assert.notEqual(P.legKey(l.pts[0], P.pt(at(500, 0), true)), keys[0]);
+  const back = P.importGeoJSON({ type: 'FeatureCollection', features: [], ssm: { plan: P.planMember(plan) } }).plan;
+  assert.deepEqual(back.lines[0].pts.map((p) => p.snap), [true, 'r', false]);
+  const g = buildGraph(NET);
+  const fitted = P.fitLine(line(at(0, 0), at(1000, 0), 40), g, { snap: 'r' });
+  assert.ok(fitted.slice(1).every((p) => p.snap === 'r'));
+});

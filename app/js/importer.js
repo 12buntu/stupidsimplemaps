@@ -55,6 +55,7 @@ export async function openImporter(root, shared = null) {
           <b>Choose a GeoJSON file</b>
           <span>In CalTopo: Export › GeoJSON. Lines become routable trails; markers become waypoints.</span>
         </label>
+        <a class="plan-link" href="plan/"><b>Or plan a route on the map</b><span>Tap points and the line follows trails, with elevation profile and times. Then save it here or send it to your phone.</span></a>
         <p class="error hidden"></p>
       </section>
       <section class="step2 hidden">
